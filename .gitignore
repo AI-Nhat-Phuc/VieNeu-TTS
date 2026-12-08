@@ -19,3 +19,6 @@ finetune/output/
 
 # Merged Models
 merged_models_cache/
+
+# Voices enrolled through POST /v1/voices (saved so they survive a restart)
+voices_custom/

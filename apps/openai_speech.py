@@ -126,6 +126,7 @@ from pydantic import BaseModel, Field
 
 from vieneu import Vieneu
 from vieneu_utils.vi_prosody import VOICE_REVISION
+from vieneu_utils.custom_voices import custom_voices_dir, load_custom_voices, save_custom_voice
 from vieneu_utils.prosody import (Leveler, Part, Prosody, ProsodyError, Shifter, apply_gain,
                                    clauses, plan_for, split_prosody)
 
@@ -166,6 +167,18 @@ class Engine:
         # The voices and aliases that exist before any client enrolls one;
         # POST /v1/voices may not replace them.
         self.builtin_voices = frozenset(self.tts._preset_voices) | frozenset(self.tts._voice_aliases)
+        # Voices enrolled through POST /v1/voices in an earlier run (voices_custom/).
+        self._custom_dir = custom_voices_dir()
+        for vname, preset in load_custom_voices(self._custom_dir):
+            if vname in self.builtin_voices:
+                log.warning("saved voice '%s' clashes with a built-in voice; not loaded", vname)
+                continue
+            self.tts._preset_voices[vname] = preset
+            if not self.tts._default_voice:
+                self.tts._default_voice = vname
+        if self._custom_dir is not None:
+            log.info("custom voices: %s (%d loaded)", self._custom_dir,
+                     sum(1 for n in self.tts._preset_voices if n not in self.builtin_voices))
         self.watermark = os.environ.get("VIENEU_WATERMARK", "1") != "0"
         # GPU: the scheduler batches every stream. CPU: the ONNX engine interleaves
         # calls frame by frame, but they share the cores — measured on a 6-core
@@ -1055,6 +1068,12 @@ def add_voice(name: str = Form(...), file: UploadFile = File(...), denoise: bool
         raise HTTPException(400, f"could not enroll voice: {e}")
     finally:
         os.unlink(path)
+    if eng._custom_dir is not None:
+        try:
+            save_custom_voice(eng._custom_dir, name, eng.tts._preset_voices[name])
+        except Exception as e:   # noqa: BLE001
+            # The voice works now; it just will not survive a restart.
+            log.warning("could not save voice '%s' to %s: %s", name, eng._custom_dir, e)
     return {"id": name, "name": name, "description": description}
 
 
