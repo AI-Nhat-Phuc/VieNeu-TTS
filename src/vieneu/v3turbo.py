@@ -32,6 +32,8 @@ from vieneu_utils.core_utils import (
     max_expected_frames,
     pause_pad_samples,
     BABBLE_MAX_RETRIES,
+    CODEC_SAMPLES_PER_FRAME,
+    repeat_frame_limit,
     strip_encoder_pad_frame,
 )
 
@@ -833,10 +835,37 @@ class V3TurboVieNeuTTS(BaseVieneuTTS):
                     use_ref_codes=use_ref_codes,
                     max_new_frames=min(max_new_frames, max_expected_frames(ph)), **sampling,
                 )
+                limit = repeat_frame_limit(ph)
+                if limit is not None and getattr(self, "babble_retries", BABBLE_MAX_RETRIES) > 0:
+                    # Câu ngắn: sinh trọn rồi mới phát, để bản bị đọc lặp được sinh lại.
+                    return (self._without_repeat(gen_kwargs, limit),)
                 return stream_fn(**gen_kwargs) if stream_fn is not None else (self.engine.infer(**gen_kwargs),)
             return make
 
         return run_ahead([maker(c) for c in chunks], lender)
+
+    def _without_repeat(self, gen_kwargs: dict, limit: int) -> np.ndarray:
+        """Một chunk ngắn, sinh lại tối đa ``babble_retries`` lần nếu dài quá ``limit``
+        frame (dấu hiệu đọc lặp, xem ``core_utils.repeat_frame_limit``). Giữ bản đầu
+        tiên không vượt ngưỡng, nếu không có thì bản ngắn nhất."""
+        def frames(w) -> float:
+            return len(w) / CODEC_SAMPLES_PER_FRAME
+
+        best = np.asarray(self.engine.infer(**gen_kwargs), dtype=np.float32)
+        retries = int(getattr(self, "babble_retries", BABBLE_MAX_RETRIES))
+        tries = 0
+        first = frames(best)
+        while frames(best) > limit and tries < retries:
+            w = np.asarray(self.engine.infer(**gen_kwargs), dtype=np.float32)
+            tries += 1
+            if len(w) and (len(best) == 0 or len(w) < len(best)):
+                best = w
+        if tries:
+            logging.getLogger("Vieneu.V3Turbo").info(
+                "🔁 repeat guard: %.0f -> %.0f/%d frame sau %d lần sinh lại%s",
+                first, frames(best), limit, tries,
+                " — vẫn nghi lặp" if frames(best) > limit else "")
+        return best
 
     def _stream_chunks_gpu(self, sched, chunks, speaker_emb, ref_codes, use_ref_codes,
                            max_new_frames, sampling):

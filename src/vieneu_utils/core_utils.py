@@ -903,6 +903,27 @@ def babble_suspect(wav: np.ndarray, sr: int, phonemes: str, cap_frames: int,
     return (bursts > syl) or hit_cap, syl, bursts, n_frames
 
 
+# Câu ngắn bị đọc LẶP (2026-12): v3 thỉnh thoảng nói một câu ngắn hai lần ("Mày ăn
+# mắt người ta à?", 6 tiếng: 7.0 s thay vì 3.3 s). Babble guard ở trên chỉ đếm được cụm
+# âm cho chunk <= 3 tiếng; chunk 4..REPEAT_GUARD_MAX_SYL tiếng thì xét độ dài: dài hơn
+# REPEAT_MAX_FRAMES_PER_SYL frame mỗi tiếng (+ slack) => nghi lặp => sinh lại, giữ bản ngắn.
+REPEAT_GUARD_MAX_SYL = 12
+REPEAT_MAX_FRAMES_PER_SYL = 5.0   # 0.40 s mỗi tiếng @ 12.5 frame/s (đọc chậm ~0.3 s)
+REPEAT_SLACK_FRAMES = 10          # 0.8 s cho dấu phẩy, lead-in, đuôi
+
+
+def repeat_frame_limit(phonemes: str) -> Optional[int]:
+    """Số frame tối đa trước khi coi chunk ngắn là bị đọc lặp; ``None`` = không xét
+    (chunk <= 3 tiếng đã có babble guard, chunk dài thì lặp hiếm và khó phân biệt
+    với đọc chậm, chunk có emotion cue thì độ dài không đoán được)."""
+    if not phonemes or is_cue_only(phonemes) or "<|emotion_" in phonemes:
+        return None
+    syl = syllable_count(phonemes)
+    if syl <= BABBLE_MAX_SYLLABLES or syl > REPEAT_GUARD_MAX_SYL:
+        return None
+    return REPEAT_SLACK_FRAMES + int(math.ceil(REPEAT_MAX_FRAMES_PER_SYL * syl))
+
+
 def babble_prefer(new, old) -> bool:
     """Bản sinh lại ``new`` có đáng thay ``old`` không (tuple từ babble_suspect)."""
     (n_bad, _, n_b, n_len), (o_bad, _, o_b, o_len) = new, old
