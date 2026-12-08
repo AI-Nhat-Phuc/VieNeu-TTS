@@ -924,6 +924,42 @@ def repeat_frame_limit(phonemes: str) -> Optional[int]:
     return REPEAT_SLACK_FRAMES + int(math.ceil(REPEAT_MAX_FRAMES_PER_SYL * syl))
 
 
+REPEAT_MAX_RETRIES = 4            # sinh lại tối đa N lần cho chunk ngắn bị nghi lặp (riêng với babble guard)
+REPEAT_TAIL_SILENCE_DBFS = -35.0  # cửa sổ 20 ms dưới ngưỡng này là im lặng
+REPEAT_TAIL_GAP_S = 1.0           # khoảng im lặng >= 1 s sau tiếng nói đầu = đuôi lặp/lạ
+REPEAT_TAIL_KEEP_S = 0.15         # giữ lại sau điểm bắt đầu khoảng im lặng
+
+
+def trim_repeat_tail(wav: np.ndarray, sr: int = 48_000) -> Optional[np.ndarray]:
+    """Cắt đuôi của một bản vẫn nghi lặp: tìm khoảng im lặng >= REPEAT_TAIL_GAP_S sau
+    tiếng nói đầu tiên, cắt tại đầu khoảng đó + REPEAT_TAIL_KEEP_S. ``None`` nếu không
+    có khoảng im lặng nào như vậy (giữ nguyên bản)."""
+    win = max(1, int(round(sr * 0.02)))
+    n_win = len(wav) // win
+    if n_win == 0:
+        return None
+    frames = np.asarray(wav[: n_win * win], dtype=np.float64).reshape(n_win, win)
+    rms = np.sqrt(np.mean(frames * frames, axis=1))
+    loud = 20.0 * np.log10(rms + 1e-12) > REPEAT_TAIL_SILENCE_DBFS
+    if not loud.any():
+        return None
+    onset = int(np.argmax(loud))
+    need = int(math.ceil(REPEAT_TAIL_GAP_S / 0.02))
+    i = onset
+    while i < n_win:
+        if loud[i]:
+            i += 1
+            continue
+        j = i
+        while j < n_win and not loud[j]:
+            j += 1
+        if j - i >= need:
+            cut = min(len(wav), i * win + int(round(REPEAT_TAIL_KEEP_S * sr)))
+            return np.asarray(wav[:cut], dtype=np.float32)
+        i = j
+    return None
+
+
 def babble_prefer(new, old) -> bool:
     """Bản sinh lại ``new`` có đáng thay ``old`` không (tuple từ babble_suspect)."""
     (n_bad, _, n_b, n_len), (o_bad, _, o_b, o_len) = new, old

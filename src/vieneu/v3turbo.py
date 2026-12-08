@@ -34,6 +34,8 @@ from vieneu_utils.core_utils import (
     BABBLE_MAX_RETRIES,
     CODEC_SAMPLES_PER_FRAME,
     repeat_frame_limit,
+    REPEAT_MAX_RETRIES,
+    trim_repeat_tail,
     strip_encoder_pad_frame,
 )
 
@@ -845,26 +847,34 @@ class V3TurboVieNeuTTS(BaseVieneuTTS):
         return run_ahead([maker(c) for c in chunks], lender)
 
     def _without_repeat(self, gen_kwargs: dict, limit: int) -> np.ndarray:
-        """Một chunk ngắn, sinh lại tối đa ``babble_retries`` lần nếu dài quá ``limit``
+        """Một chunk ngắn, sinh lại tối đa ``REPEAT_MAX_RETRIES`` lần nếu dài quá ``limit``
         frame (dấu hiệu đọc lặp, xem ``core_utils.repeat_frame_limit``). Giữ bản đầu
-        tiên không vượt ngưỡng, nếu không có thì bản ngắn nhất."""
+        tiên không vượt ngưỡng, nếu không có thì bản ngắn nhất; nếu bản đó vẫn dài
+        và có khoảng im lặng >= 1 s sau tiếng nói thì cắt đuôi (``trim_repeat_tail``)."""
+        log = logging.getLogger("Vieneu.V3Turbo")
+
         def frames(w) -> float:
             return len(w) / CODEC_SAMPLES_PER_FRAME
 
         best = np.asarray(self.engine.infer(**gen_kwargs), dtype=np.float32)
-        retries = int(getattr(self, "babble_retries", BABBLE_MAX_RETRIES))
         tries = 0
         first = frames(best)
-        while frames(best) > limit and tries < retries:
+        while frames(best) > limit and tries < REPEAT_MAX_RETRIES:
             w = np.asarray(self.engine.infer(**gen_kwargs), dtype=np.float32)
             tries += 1
             if len(w) and (len(best) == 0 or len(w) < len(best)):
                 best = w
         if tries:
-            logging.getLogger("Vieneu.V3Turbo").info(
+            log.info(
                 "🔁 repeat guard: %.0f -> %.0f/%d frame sau %d lần sinh lại%s",
                 first, frames(best), limit, tries,
                 " — vẫn nghi lặp" if frames(best) > limit else "")
+        if frames(best) > limit:
+            trimmed = trim_repeat_tail(best, self.sample_rate)
+            if trimmed is not None and len(trimmed) < len(best):
+                log.info("🔁 repeat guard: trimmed tail %.2f s -> %.2f s",
+                         len(best) / self.sample_rate, len(trimmed) / self.sample_rate)
+                best = trimmed
         return best
 
     def _stream_chunks_gpu(self, sched, chunks, speaker_emb, ref_codes, use_ref_codes,
