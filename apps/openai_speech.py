@@ -84,6 +84,9 @@ Environment:
                         VIENEU_ACOUSTIC_THREADS=0 (0 = cores/4, max 4)
     VIENEU_API_KEY=...  (Bearer auth; unset = open — logged as a warning when
                         HOST is not a loopback address)
+    VIENEU_CORS_ORIGINS=https://nhatphucpham.github.io  web pages allowed to call the
+                        API from a browser (comma-separated origins; 0 = none).
+                        They still need the API key
     VIENEU_KEEP_WARM_SECONDS=0  after this many idle seconds, speak a short line
                         (in no caller's slot) so the OS does not page the model out;
                         0 = off. VIENEU_PIN_MB=0  Windows: keep this many MB of the
@@ -121,6 +124,7 @@ import numpy as np
 import uvicorn
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -547,7 +551,22 @@ def _error(status: int, message: str, code: Optional[str] = None, headers=None) 
                                    "code": code or status}}, status_code=status, headers=headers)
 
 
+# The Falemag film studio, whose users enter their own key.
+DEFAULT_CORS_ORIGINS = "https://nhatphucpham.github.io"
+
+
+def _cors_origins() -> list:
+    value = os.environ.get("VIENEU_CORS_ORIGINS", DEFAULT_CORS_ORIGINS).strip()
+    if value == "0":
+        return []
+    return [origin.strip().rstrip("/") for origin in value.split(",") if origin.strip()]
+
+
 app = FastAPI(title="VieNeu-TTS speech API", version="1.0")
+# No credentials: the key travels in a header, never in a cookie.
+app.add_middleware(CORSMiddleware, allow_origins=_cors_origins(), allow_methods=["GET", "POST"],
+                   allow_headers=["Authorization", "Content-Type", "X-VieNeu-No-Wait", "X-VieNeu-No-Merge"],
+                   expose_headers=["Retry-After", "X-VieNeu-Merged-Into"], max_age=86400)
 
 
 @app.exception_handler(HTTPException)

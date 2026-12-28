@@ -573,3 +573,38 @@ def test_shout_keeps_its_loudness_to_the_end():
     db = lambda a: 20 * np.log10(np.sqrt(np.mean(a ** 2)))
     assert db(fading[-sr:]) - db(fading[:sr]) < -8           # the input falls ~9 dB
     assert abs(db(y[-sr:]) - db(y[sr:2 * sr])) < 2           # the output holds
+
+
+# ── browsers (CORS) ──────────────────────────────────────────────────────────
+
+STUDIO = "https://nhatphucpham.github.io"
+
+
+def _preflight(origin):
+    return TestClient(api.app).options("/v1/audio/speech", headers={
+        "Origin": origin, "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "authorization,content-type,x-vieneu-no-wait"})
+
+
+def test_the_studio_may_call_from_a_browser_and_other_pages_may_not():
+    allowed = _preflight(STUDIO)
+    assert allowed.status_code == 200
+    assert allowed.headers["access-control-allow-origin"] == STUDIO
+    refused = _preflight("https://example.com")
+    assert refused.status_code == 400
+    assert "access-control-allow-origin" not in refused.headers
+
+
+def test_a_browser_can_read_a_refused_key(monkeypatch):
+    monkeypatch.setenv("VIENEU_API_KEY", "right")
+    answer = TestClient(api.app).post("/v1/audio/speech", json={"input": "a"},
+                                      headers={"Origin": STUDIO, "Authorization": "Bearer wrong"})
+    assert answer.status_code == 401
+    assert answer.headers["access-control-allow-origin"] == STUDIO
+
+
+def test_cors_origins_come_from_the_environment(monkeypatch):
+    monkeypatch.setenv("VIENEU_CORS_ORIGINS", " https://a.example/, https://b.example ")
+    assert api._cors_origins() == ["https://a.example", "https://b.example"]
+    monkeypatch.setenv("VIENEU_CORS_ORIGINS", "0")
+    assert api._cors_origins() == []
