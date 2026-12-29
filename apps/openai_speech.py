@@ -91,6 +91,11 @@ Environment:
                         (in no caller's slot) so the OS does not page the model out;
                         0 = off. VIENEU_PIN_MB=0  Windows: keep this many MB of the
                         process resident (hard minimum working set); 0 = off
+    VIENEU_STALL_TIMEOUT=60  a request that waits this many seconds for its next
+                        audio means the engine hangs (a native call that never
+                        returns cannot be interrupted): /health turns 503, every
+                        thread's stack goes to VIENEU_STALL_DIR (~/.cache/vieneu/stalls)
+                        and the process exits for its supervisor to restart; 0 = off
     VIENEU_PROSODY=native|dsp  how speed/pitch/effort are made (see `speed` above)
     VIENEU_PREWARM="effort=1;effort=2;speed=1.2;speed=0.85;pitch=2;pitch=-2"  settings
                         whose voice variants are built in the background while
@@ -105,6 +110,7 @@ from __future__ import annotations
 
 import base64
 import collections
+import faulthandler
 import hmac
 import io
 import itertools
@@ -197,6 +203,7 @@ class Engine:
         lite_sched, batcher = getattr(lite, "sched", None), getattr(lite, "batcher", None)
         self._lite_runner = lite_sched or batcher
         self._exiting = False
+        self.stall: Optional[BaseException] = None   # set by _stall_loop
         if self.sched is not None:
             self.max_streams = self.sched.B
         else:
@@ -285,8 +292,11 @@ class Engine:
         return True
 
     def stream_error(self) -> Optional[BaseException]:
-        """Why the GPU stream scheduler (or the llama.cpp backbone) died, or None.
-        Neither recovers: every request is refused until the process restarts."""
+        """Why the GPU stream scheduler (or the llama.cpp backbone) died, or the
+        engine hangs; else None. None of these recovers: every request is refused
+        until the process restarts."""
+        if self.stall is not None:
+            return self.stall
         if self.sched is not None:
             return getattr(self.sched, "error", None)
         bb = getattr(self._lite_runner, "bb", None)
@@ -390,6 +400,7 @@ class Activity:
                "t_start": time.time(), "t_slot": None,
                "ttfa": None, "audio_s": 0.0, "segments": [], "segment": -1,
                "env": collections.deque(maxlen=self.ENV_TAIL), "env_n": 0, "_carry": np.zeros(0, np.float32),
+               "_busy": None,            # monotonic time it began waiting for its next audio
                "t_end": None, "error": None}
         with self._lock:
             self.live[rid] = rec
@@ -416,6 +427,16 @@ class Activity:
     def set(self, rec: dict, **kw) -> None:
         with self._lock:
             rec.update(kw)
+
+    def stalled(self, timeout: float, since: float = 0.0) -> Optional[tuple]:
+        """(request id, seconds) of the live request that has waited longest for
+        its next audio, if over `timeout`. Time before `since` is not counted."""
+        now = time.monotonic()
+        with self._lock:
+            waits = [(now - max(r["_busy"], since), rid) for rid, r in self.live.items()
+                     if r["_busy"] is not None]
+        s, rid = max(waits, default=(0.0, ""))
+        return (rid, s) if s > timeout else None
 
     def finish(self, rid: str, state: str, error: Optional[str] = None) -> None:
         with self._lock:
@@ -491,6 +512,46 @@ def _keep_warm_loop(eng: Engine, idle_s: float) -> None:
                 log.info("keep-warm: %.2fs", time.perf_counter() - t)
         except Exception:  # never take the server down over a warm-up line
             log.exception("keep-warm failed")
+
+
+def _dump_stacks(rid: str) -> Optional[str]:
+    """Every thread's Python stack, in a file of its own: the supervisor starts
+    the server's log afresh, and the stacks say which call hangs."""
+    folder = os.environ.get("VIENEU_STALL_DIR") or os.path.join(os.path.expanduser("~"), ".cache", "vieneu", "stalls")
+    path = os.path.join(folder, f"{time.strftime('%Y%m%d-%H%M%S')}-{rid}.txt")
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            faulthandler.dump_traceback(file=f, all_threads=True)
+        return path
+    except Exception:  # noqa: BLE001 - the restart matters more than the dump
+        log.exception("could not save the stacks")
+        return None
+
+
+def _check_stall(eng: Engine, timeout: float, since: float = 0.0) -> bool:
+    """Take the server down if a request has had no audio for `timeout` s."""
+    hit = ACTIVITY.stalled(timeout, since)
+    if hit is None:
+        return False
+    rid, waited = hit
+    eng.stall = TimeoutError(f"no audio for {waited:.0f}s ({rid})")
+    log.critical("⏱️ %s has had no audio for %.0fs: the engine hangs; stacks in %s", rid, waited, _dump_stacks(rid))
+    eng.exit_if_broken()
+    return True
+
+
+def _stall_loop(eng: Engine, timeout: float) -> None:
+    poll = min(5.0, timeout / 4)
+    last, since = time.monotonic(), 0.0
+    while True:
+        time.sleep(poll)
+        now = time.monotonic()
+        if now - last > poll + 10:     # the machine slept: that time is nobody's stall
+            since = now
+        last = now
+        if _check_stall(eng, timeout, since):
+            return
 
 
 DEFAULT_PREWARM = "effort=1;effort=2;speed=1.2;speed=0.85;pitch=2;pitch=-2"
@@ -592,6 +653,9 @@ def _startup() -> None:
     idle_s = _env_int("VIENEU_KEEP_WARM_SECONDS", 0)
     if idle_s > 0:
         threading.Thread(target=_keep_warm_loop, args=(eng, idle_s), name="keep-warm", daemon=True).start()
+    stall_s = _env_int("VIENEU_STALL_TIMEOUT", 60)
+    if stall_s > 0:
+        threading.Thread(target=_stall_loop, args=(eng, stall_s), name="stall-watch", daemon=True).start()
     jobs = _prewarm_jobs(eng)
     if jobs:
         threading.Thread(target=_prewarm_loop, args=(eng, jobs), name="prewarm", daemon=True).start()
@@ -733,8 +797,15 @@ def _speech_chunks(eng: Engine, req: SpeechRequest, rid: str, slot: _Slot,
     emitted = 0
     rs = _Resampler(req.sample_rate)
     state, error = "cancelled", None             # unless the loop runs to the end
+
+    def busy(on: bool) -> None:
+        """Waiting for the engine, or (off) for the client to take the audio."""
+        if rec:
+            ACTIVITY.set(rec, _busy=time.monotonic() if on else None)
+    busy(True)
     try:
         for chunk in _shaped_stream(eng, req, rec):
+            busy(True)
             if chunk is None or len(chunk) == 0:
                 continue
             if first is None:
@@ -746,9 +817,12 @@ def _speech_chunks(eng: Engine, req: SpeechRequest, rid: str, slot: _Slot,
                 ACTIVITY.audio(rec, chunk)
             out = rs(chunk)
             if len(out):
+                busy(False)
                 yield out
+                busy(True)
         tail = rs(np.zeros(0, np.float32), last=True)
         if len(tail):
+            busy(False)
             yield tail
         state = "done"
     except Exception as e:  # noqa: BLE001 - recorded for the monitor, then re-raised

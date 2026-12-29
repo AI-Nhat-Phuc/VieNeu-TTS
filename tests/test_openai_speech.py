@@ -3,6 +3,8 @@ stream slots, health, auth and the listening address. ``Engine.__init__`` runs
 for real."""
 import gc
 import logging
+import threading
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -45,6 +47,7 @@ class FakeTTS:
 def eng(monkeypatch):
     for var in ("VIENEU_API_KEY", "VIENEU_MAX_STREAMS", "VIENEU_QUEUE"):
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("VIENEU_VOICES_DIR", "0")   # not this machine's own voices
     monkeypatch.setattr(api, "Vieneu", lambda **kw: FakeTTS())
     e = api.Engine()
     monkeypatch.setattr(api, "ENGINE", e)
@@ -231,6 +234,48 @@ def test_exit_on_fault_can_be_disabled(client, eng, exits, monkeypatch):
     assert exits == []
 
 
+def test_a_hung_engine_is_noticed_and_the_process_restarts(client, eng, exits, monkeypatch, tmp_path):
+    # Two streams once sat for 8.5 h in a native call that never returned, with
+    # /health still "ok", so nothing restarted the server.
+    monkeypatch.setattr(api, "ACTIVITY", api.Activity())
+    monkeypatch.setenv("VIENEU_STALL_DIR", str(tmp_path))
+    hang, stuck = threading.Event(), threading.Event()
+
+    def infer(text, **kw):
+        yield np.zeros(4800, dtype=np.float32)
+        stuck.set()
+        hang.wait(20)
+
+    eng.tts.infer_stream = infer
+    t = threading.Thread(target=_speech, args=(client,))
+    t.start()
+    try:
+        assert stuck.wait(10)
+        assert not api._check_stall(eng, 60)                          # not long enough yet
+        time.sleep(0.1)
+        assert not api._check_stall(eng, 0.05, since=time.monotonic())   # the machine slept
+        assert exits == []
+        assert api._check_stall(eng, 0.05)
+        assert exits == [(api.os._exit, (70,))]
+        assert client.get("/health").status_code == 503
+        assert _speech(client).status_code == 503
+        (dump,) = tmp_path.iterdir()
+        assert "in infer" in dump.read_text(encoding="utf-8")         # says where it hangs
+    finally:
+        hang.set()
+        t.join(10)
+
+
+def test_a_client_slow_to_take_its_audio_is_not_a_stall(eng, exits, monkeypatch):
+    monkeypatch.setattr(api, "ACTIVITY", api.Activity())
+    resp = api.speech(api.SpeechRequest(input="Xin chào."))   # first audio made, nobody reads it
+    assert eng.active == 1
+    time.sleep(0.1)
+    assert not api._check_stall(eng, 0.05)
+    assert exits == [] and eng.stream_error() is None
+    del resp
+
+
 def test_failure_before_any_audio_is_a_500(client, eng, exits):
     def bad(text, **kw):
         raise ValueError("bad voice file")
@@ -263,7 +308,9 @@ def test_keep_warm_and_pin_are_off_by_default(eng, monkeypatch):
     started = []
     monkeypatch.setattr(api.threading, "Thread", lambda **kw: started.append(kw) or SimpleNamespace(start=lambda: None))
     api._startup()
-    assert started == []
+    assert [kw["name"] for kw in started] == ["stall-watch"]   # the only one on by default
+    started.clear()
+    monkeypatch.setenv("VIENEU_STALL_TIMEOUT", "0")
     monkeypatch.setenv("VIENEU_KEEP_WARM_SECONDS", "180")
     api._startup()
     assert [kw["name"] for kw in started] == ["keep-warm"]
