@@ -1,12 +1,14 @@
 """apps/monitor_desktop.py: the incremental log reader and the log-line parsers
 (no window is opened)."""
 import sys
+import time
 
 import pytest
 
 pytest.importorskip("tkinter")
 
-from apps.monitor_desktop import ACCESS_RE, DONE_RE, GpuStats, LogTail
+from apps.monitor_desktop import ACCESS_RE, DONE_RE, GpuStats, LogTail, is_polling, log_level, parse_done
+from apps.monitor_ui import bucket_max, median, nice_max, overall
 
 
 def test_logtail_returns_each_complete_line_once(tmp_path):
@@ -32,6 +34,49 @@ def test_logtail_follows_a_recreated_file(tmp_path):
 
 def test_logtail_missing_file_is_empty(tmp_path):
     assert LogTail(str(tmp_path / "nope.log")).read_new() == ""
+
+
+def test_logtail_starts_a_big_file_at_a_whole_line(tmp_path, monkeypatch):
+    monkeypatch.setattr("apps.monitor_desktop.LOG_TAIL_BYTES", 10)
+    p = tmp_path / "big.log"
+    p.write_bytes(b"first line\nsecond\nlast\n")
+    assert LogTail(str(p)).read_new() == "last\n"
+
+
+def test_done_line_keeps_its_own_time_and_gives_speed():
+    line = "2026-10-02 08:28:35,030 INFO vieneu.api: spk-1 done: ttfa=404ms total=1.83s audio=2.96s rtf=%s active=2"
+    t, ttfa, speed = parse_done(line % "0.50")
+    assert time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)) == "2026-10-02 08:28:35"
+    assert (ttfa, speed) == (404.0, 2.0)
+    assert parse_done(line % "0.00")[2] is None            # not generated here: no speed
+    assert parse_done(line.replace("404ms", "-") % "None")[1:] == (None, None)
+    assert parse_done("INFO keep-warm: 0.33s") is None
+
+
+def test_polling_and_levels():
+    line = 'INFO:     127.0.0.1:1 - "GET %s HTTP/1.1" %s OK'
+    assert is_polling(line % ("/debug/activity", 200)) and is_polling(line % ("/health", 200))
+    assert not is_polling(line % ("/v1/voices", 200))
+    assert log_level(line % ("/v1/voices", 200)) == ""
+    assert log_level(line % ("/v1/voices", 429)) == "warn" and log_level(line % ("/v1/voices", 500)) == "err"
+    assert log_level("2026-12-29T18:32:59Z WRN Connection terminated") == "warn"
+
+
+def test_chart_helpers():
+    pts = [(t, 9 if t == 50 else 1) for t in range(100)]
+    out = bucket_max(pts, 0, 100, 10)
+    assert len(out) == 10 and max(v for _, v in out) == 9  # the one-sample peak survives
+    assert bucket_max([(0, None), (1, None)] * 5, 0, 10, 2) == [(0, None)]
+    assert [nice_max(v) for v in (0, 0.3, 2.1, 640, 1111)] == [1.0, 0.4, 4, 1000, 2000]
+    assert median([3, None, 1]) == 2 and median([None]) is None
+
+
+def test_overall_names_the_first_thing_that_is_wrong():
+    st = {"local": {"status": "ok", "waiting": 0}, "public": {"status": "ok"}, "tunnel_proc": True, "task": "Running"}
+    assert overall({})[0] == "muted" and overall(st)[0] == "ok"
+    assert overall({**st, "local": None})[1] == "The speech server is down"
+    assert "tunnel" in overall({**st, "tunnel_proc": False, "public": None})[1]
+    assert overall({**st, "task": "Ready"})[0] == "warn"
 
 
 def test_parsers_match_real_server_lines():

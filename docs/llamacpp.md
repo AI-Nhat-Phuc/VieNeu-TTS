@@ -131,7 +131,11 @@ Two approaches were measured and dropped:
 
 ## Monitoring (Windows desktop app)
 
-`apps/monitor_desktop.py` is a small Tkinter app with no extra packages. Its
+`apps/monitor_desktop.py` is a small Tkinter app with no extra packages (colours
+and widgets: `apps/monitor_ui.py`). The sidebar has the pages, the state of each
+service and the restart / stop buttons; one sentence at the top says whether
+everything is running or what is wrong; tiles below it show streams, first audio,
+speed, CPU / RAM and GPU / VRAM with a sparkline. `Ctrl+1`…`Ctrl+5` switch pages. Its
 **Live** tab (`apps/monitor_live.py`) animates what the server is doing: each
 request gets a colour, its real text flows from the client through Cloudflare
 and the API gate into the pipeline (text → phonemes → backbone → acoustic head →
@@ -168,18 +172,17 @@ story-services uses: `AUDIO_S3_ENDPOINT`, `AUDIO_S3_BUCKET`,
 `AUDIO_S3_REGION` (`auto`). Playback uses Windows waveOut, so nothing extra is
 installed.
 
-It also shows:
+Two more pages:
 
-- server health and active streams
-- whether the public URL is reachable
-- the `cloudflared` process and the scheduled task
-- CPU / RAM, GPU load and VRAM (Windows performance counters)
-- a 5-minute load chart
-- speech-request counts with average TTFA and RTF, read from the server log
-- the server, tunnel and watchdog logs, with filtering and error highlighting
+- **Performance**: streams in use, CPU and GPU load, and each request's time to
+  first audio and speed (from the server log, at the time each request ran), over
+  5 minutes, 30 minutes or 3 hours; hover a chart to read the values. The load
+  charts start when the monitor opens.
+- **Logs**: server, tunnel and watchdog, by level (all / warnings / errors) and
+  text (`Ctrl+F`). The monitor's own status checks are hidden by default. New
+  errors in the server or watchdog log show as a count in the sidebar.
 
-It also has buttons to restart the server or the tunnel, and to start or stop
-everything.
+Stop all asks first, and so does Restart server while requests are being read.
 
 ```bash
 .venv\Scripts\pythonw.exe -m apps.monitor_desktop --logs <log dir> --public-url https://tts.falevon.com --task VieNeu-TTS

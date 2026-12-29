@@ -24,6 +24,7 @@ PHONEMES = "aəɛeiɨoɔuŋɲʔʂʐχɣθðʃ"
 STATE_STYLE = {"queued": ("QUEUED", "#d29922"), "prefill": ("THINKING", "#bc8cff"),
                "streaming": ("SPEAKING", "#3fb950"), "merged": ("MERGED", "#39c5cf")}
 END_STYLE = {"done": "#3fb950", "cancelled": "#d29922", "error": "#f85149", "rejected": "#f85149"}
+ROW_H = 26                          # a line of the Recent table
 CHARS_PER_AUDIO_S = 14.0            # rough Vietnamese reading speed, for the reading cursor
 TEXT_SPEED, AUDIO_SPEED = 300.0, 340.0   # particle speeds, px/s
 
@@ -137,9 +138,9 @@ class LiveView:
     STAGES = [("Text", "normalize · split ≤256 chars", "Aa"),
               ("Phonemes", "G2P · emotions", "/ə/"),
               ("Backbone", "", "LM"),
-              ("Acoustic head", "", "≋"),
+              ("Acoustic", "", "≋"),
               ("Codec", "MOSS decoder · CPU", "∿"),
-              ("PCM 48 kHz", "", "▶")]
+              ("PCM 48k", "", "▶")]
 
     def __init__(self, canvas, colors, public_host: str):
         self.c, self.C, self.host = canvas, colors, public_host
@@ -247,14 +248,14 @@ class LiveView:
         # clients: the ones talking now, then the most recent ones (max 4)
         active_ips = {self.streams[r]["rec"].get("client") for r in live}
         ips = sorted(self.clients, key=lambda ip: (ip not in active_ips, -self.clients[ip]["seen"]))[:4]
-        cxs = 78
-        gap = 62 if len(ips) <= 3 else 50
+        cxs = 74
+        gap = 62
         client_pos = {ip: (cxs, cy + (i - (len(ips) - 1) / 2) * gap) for i, ip in enumerate(ips)}
-        cloud, gate = (232, cy), (378, cy)
-        x0, x1 = 470, W - 24
+        cloud, gate = (214, cy), (348, cy)
+        x0, x1 = 412, W
         n = len(self.STAGES)
         step = (x1 - x0) / n
-        bw = min(150, step - 16)
+        bw = min(170, step - (14 if step > 100 else 8))
         stages = [(x0 + step * (i + 0.5), cy) for i in range(n)]
         routes = {}
         for ip, p in client_pos.items():
@@ -270,8 +271,9 @@ class LiveView:
         routes["ping"] = Path([(cloud[0] + 30, cy - 4), (gate[0] - 30, cy - 4), (gate[0] - 30, cy + 4),
                                (cloud[0] + 30, cy + 4)])
         recent = (self.snap or {}).get("recent", [])
-        recent_rows = min(len(recent), max(3, int((H - 470) / 22))) if recent else 0
-        recent_h = 34 + recent_rows * 22 if recent else 0
+        need = 92 * min(3, len(self.streams)) + 12 if self.streams else 150      # lanes, or the idle message
+        recent_rows = min(len(recent), max(3, int((H - 246 - need - 54) / ROW_H))) if recent else 0
+        recent_h = 48 + recent_rows * ROW_H if recent else 0
         return {"W": W, "H": H, "cy": cy, "client_pos": client_pos, "cloud": cloud, "gate": gate, "stages": stages,
                 "bw": bw, "routes": routes, "lanes_y": 246, "recent_y": H - recent_h - 6, "recent_rows": recent_rows,
                 "live": live}
@@ -330,29 +332,30 @@ class LiveView:
         for ip, (x, y) in lay["client_pos"].items():
             info = self.clients[ip]
             mine = [s for s in live if s["rec"].get("client") == ip]
-            r = 17
+            r = 17 if len(lay["client_pos"]) < 3 else 13
             if mine:
                 pr = r + 5 + 3 * math.sin(self.t * 5)
                 c.create_oval(x - pr, y - pr, x + pr, y + pr, outline=mine[0]["color"], width=2)
-            c.create_oval(x - r, y - r, x + r, y + r, fill="#2d333b", outline=C["muted"] if not mine else C["fg"])
+            c.create_oval(x - r, y - r, x + r, y + r, fill="#2a323e", outline=C["muted"] if not mine else C["fg"])
             for i, s in enumerate(mine[:6]):                       # one coloured arc per stream
                 c.create_arc(x - r - 1, y - r - 1, x + r + 1, y + r + 1, start=90 + i * 60, extent=50,
                              style="arc", outline=s["color"], width=3)
             c.create_text(x, y, text="⌂" if info["via"] == "direct" else "◉",
                           fill=C["fg"] if mine else C["muted"], font=self.f_glyph)
             label = info["agent"] + (f" · {info['country']}" if info.get("country") else "")
-            c.create_text(x, y + r + 9, text=label, fill=C["fg"] if mine else C["muted"], font=self.f_small)
-            c.create_text(x, y + r + 21, text=ip, fill=C["muted"], font=self.f_small)
+            c.create_text(x, y + r + 9, text=fit(self.f_small, label, 126), font=self.f_small,
+                          fill=C["fg"] if mine else C["muted"])
+            c.create_text(x, y + r + 21, text=fit(self.f_small, ip, 126), fill=C["muted"], font=self.f_small)
         if not lay["client_pos"]:
-            c.create_text(78, cy, text="no clients yet", fill=C["muted"], font=self.f_small)
+            c.create_text(74, cy, text="no clients yet", fill=C["muted"], font=self.f_small)
 
         # cloud (the tunnel)
         x, y = lay["cloud"]
-        glow = mix("#2d333b", C["accent"], 0.25 + 0.5 * (self.t - self.ping_t < 0.6) + 0.25 * busy)
+        glow = mix("#2a323e", C["accent"], 0.25 + 0.5 * (self.t - self.ping_t < 0.6) + 0.25 * busy)
         for dx, dy, r in ((-26, 6, 18), (-6, -8, 24), (18, 0, 20), (30, 10, 13), (-2, 12, 16)):
             c.create_oval(x + dx - r - 2, y + dy - r - 2, x + dx + r + 2, y + dy + r + 2, fill=glow, outline="")
         for dx, dy, r in ((-26, 6, 18), (-6, -8, 24), (18, 0, 20), (30, 10, 13), (-2, 12, 16)):
-            c.create_oval(x + dx - r, y + dy - r, x + dx + r, y + dy + r, fill="#1f2630", outline="")
+            c.create_oval(x + dx - r, y + dy - r, x + dx + r, y + dy + r, fill="#171b22", outline="")
         c.create_text(x + 2, y + 2, text="Cloudflare", fill=C["fg"], font=self.f_title)
         c.create_text(x, y + 42, text=self.host, fill=C["muted"], font=self.f_small)
 
@@ -360,13 +363,13 @@ class LiveView:
         x, y = lay["gate"]
         ms = eng.get("max_streams", 0) or 1
         w = max(70, ms * 13 + 20)
-        rrect(c, x - w / 2, y - 30, x + w / 2, y + 30, 12, fill="#1f2630",
-              outline=mix("#30363d", C["ok"], busy), width=2)
+        rrect(c, x - w / 2, y - 30, x + w / 2, y + 30, 12, fill="#171b22",
+              outline=mix("#2a323e", C["ok"], busy), width=2)
         c.create_text(x, y - 16, text="API :8000", fill=C["fg"], font=self.f_title)
         slots = [s for s in live if s["rec"].get("state") in ("prefill", "streaming")]
         for i in range(ms):
             sx = x - (ms - 1) * 13 / 2 + i * 13
-            col = slots[i]["color"] if i < len(slots) else "#30363d"
+            col = slots[i]["color"] if i < len(slots) else "#2a323e"
             rr = 4.5 + (1.2 * math.sin(self.t * 8 + i) if i < len(slots) else 0)
             c.create_oval(sx - rr, y + 6 - rr, sx + rr, y + 6 + rr, fill=col, outline="")
         queued = [s for s in live if s["rec"].get("state") == "queued"]
@@ -394,29 +397,35 @@ class LiveView:
                 g = 5 + 5 * pulse
                 rrect(c, sx - bw / 2 - g, sy - bh / 2 - g, sx + bw / 2 + g, sy + bh / 2 + g, 18,
                       fill=mix(C["bg"], accent, 0.18 * pulse), outline="")
-            rrect(c, sx - bw / 2, sy - bh / 2, sx + bw / 2, sy + bh / 2, 12, fill="#1f2630",
-                  outline=mix("#30363d", accent, 0.3 + 0.7 * pulse), width=2)
-            c.create_text(sx - bw / 2 + 12, sy - 16, anchor="w", text=glyph, fill=mix(C["muted"], accent, 0.4 + pulse),
-                          font=self.f_glyph)
-            c.create_text(sx - bw / 2 + 40, sy - 16, anchor="w", text=name, fill=C["fg"], font=self.f_title)
-            sub = fit(self.f_small, subs.get(i, sub), bw - 16)
-            c.create_text(sx - bw / 2 + 10, sy + 4, anchor="w", text=sub, fill=C["muted"], font=self.f_small)
+            rrect(c, sx - bw / 2, sy - bh / 2, sx + bw / 2, sy + bh / 2, 12, fill="#171b22",
+                  outline=mix("#2a323e", accent, 0.3 + 0.7 * pulse), width=2)
+            icon, inset = bw >= 112, 10 if bw >= 90 else 6   # narrow window: the name needs the room
+            if icon:
+                c.create_text(sx - bw / 2 + 12, sy - 16, anchor="w", text=glyph,
+                              fill=mix(C["muted"], accent, 0.4 + pulse), font=self.f_glyph)
+            c.create_text(sx - bw / 2 + (40 if icon else inset), sy - 16, anchor="w", text=name, fill=C["fg"],
+                          font=self.f_title if bw >= 90 else self.f_small)
+            sub = fit(self.f_small, subs.get(i, sub), bw - inset - 6)
+            c.create_text(sx - bw / 2 + inset, sy + 4, anchor="w", text=sub, fill=C["muted"], font=self.f_small)
             if i in loads:
                 v, lab = loads[i]
-                bx0, bx1, by = sx - bw / 2 + 10, sx + bw / 2 - 40, sy + 21
-                c.create_rectangle(bx0, by - 3, bx1, by + 3, fill="#2d333b", outline="")
-                c.create_rectangle(bx0, by - 3, bx0 + (bx1 - bx0) * max(0, min(1, v)), by + 3,
-                                   fill=accent, outline="")
-                c.create_text(sx + bw / 2 - 8, by, anchor="e", text=f"{lab} {v * 100:.0f}%", fill=C["muted"],
+                text = f"{lab} {v * 100:.0f}%"
+                bx0, bx1, by = sx - bw / 2 + inset, sx + bw / 2 - 14 - self.f_small.measure(text), sy + 21
+                if bx1 - bx0 > 16:
+                    c.create_rectangle(bx0, by - 3, bx1, by + 3, fill="#2a323e", outline="")
+                    c.create_rectangle(bx0, by - 3, bx0 + (bx1 - bx0) * max(0, min(1, v)), by + 3,
+                                       fill=accent, outline="")
+                c.create_text(sx + bw / 2 - 8, by, anchor="e", text=text, fill=C["muted"],
                               font=self.f_small)
             elif i in (0, 1):
                 n_seg = sum(len(s["rec"].get("segments") or []) for s in live)
-                c.create_text(sx - bw / 2 + 10, sy + 21, anchor="w",
-                              text=f"{n_seg} chunks in flight" if n_seg else "idle", fill=C["muted"],
+                c.create_text(sx - bw / 2 + inset, sy + 21, anchor="w", fill=C["muted"],
+                              text=fit(self.f_small, f"{n_seg} chunks" if n_seg else "idle", bw - inset - 6),
                               font=self.f_small)
             elif i == 5:
                 kb = sum(s["rec"].get("audio_s", 0) for s in live)
-                c.create_text(sx - bw / 2 + 10, sy + 21, anchor="w", text=f"{kb:.1f} s produced now",
+                c.create_text(sx - bw / 2 + inset, sy + 21, anchor="w",
+                              text=fit(self.f_small, f"{kb:.1f} s of audio", bw - inset - 6),
                               fill=C["muted"], font=self.f_small)
 
         # status / totals, top right
@@ -427,8 +436,9 @@ class LiveView:
         c.create_text(W - 24, 14, anchor="e", fill=C["muted"], font=self.f_small,
                       text=(f"served {snap.get('served', 0)} · {snap.get('audio_s', 0) / 60:.1f} min of audio since "
                             f"start" if fresh else "no live data"))
-        c.create_text(470, 14, anchor="w", fill=C["muted"], font=self.f_small,
-                      text="how a request becomes audio  —  letters → phonemes → tokens → sound")
+        if W > 1000:
+            c.create_text(420, 14, anchor="w", fill=C["muted"], font=self.f_small,
+                          text="how a request becomes audio  —  letters → phonemes → tokens → sound")
 
     def _draw_routes(self, lay):
         c = self.c
@@ -436,9 +446,9 @@ class LiveView:
             if key == "ping":
                 continue
             if key[0] == "in":
-                c.create_line(*path.flat(), fill="#262c36", width=2, smooth=True)
+                c.create_line(*path.flat(), fill="#232a34", width=2, smooth=True)
             elif key[0] == "out":
-                c.create_line(*path.flat(), fill="#232a33", width=2, smooth=True, dash=(3, 5))
+                c.create_line(*path.flat(), fill="#232a34", width=2, smooth=True, dash=(3, 5))
 
     # particles -------------------------------------------------------------
     def _draw_particles(self, lay):
@@ -476,7 +486,7 @@ class LiveView:
         y0 = lay["lanes_y"]
         y_end = lay["recent_y"] - 8
         c.create_text(16, y0, anchor="w", text="LIVE REQUESTS", fill=C["muted"], font=self.f_small)
-        c.create_line(110, y0, W - 16, y0, fill="#262c36")
+        c.create_line(110, y0, W - 16, y0, fill="#232a34")
         streams = sorted(self.streams.items(), key=lambda kv: kv[1]["rec"].get("t_start", 0))
         y = y0 + 12
         lane_h = 84
@@ -491,7 +501,7 @@ class LiveView:
                 a = 6 * math.sin(i / 40 + self.t * 1.5) * math.sin(i / 230 + self.t * 0.4)
                 pts += [80 + i, mid + 26 + a]
             if len(pts) >= 4:
-                c.create_line(*pts, fill="#2d333b", width=2, smooth=True)
+                c.create_line(*pts, fill="#2a323e", width=2, smooth=True)
             last = (self.snap or {}).get("recent") or []
             when = f" · last request {ago(time.time() - (last[0].get('t_end') or 0))}" if last else ""
             c.create_text(W / 2, mid - 6, text="Waiting for someone to ask for a voice…",
@@ -516,7 +526,7 @@ class LiveView:
         fade = 1.0 if s["gone"] is None else max(0.0, 1 - (self.t - s["gone"]) / 0.8)
         grow = min(1.0, (self.t - s["born"]) / 0.35)
         x0 = 16 + (1 - grow) * -40 + (1 - fade) * 60
-        bg = mix(self.C["bg"], "#1f2630", fade)
+        bg = mix(self.C["bg"], "#171b22", fade)
         rrect(c, x0, y, W - 16, y + h, 12, fill=bg, outline=mix(C["bg"], col, 0.45 * fade), width=1)
         c.create_rectangle(x0 + 2, y + 10, x0 + 6, y + h - 10, fill=mix(C["bg"], col, fade), outline="")
         st = rec.get("state", "")
@@ -533,7 +543,7 @@ class LiveView:
             c.create_oval(ax - rr, ay - rr, ax + rr, ay + rr, outline=mix(C["bg"], col, 0.6), width=2)
             rr2 = 24 + 6 * math.sin(self.t * 3)
             c.create_oval(ax - rr2, ay - rr2, ax + rr2, ay + rr2, outline=mix(C["bg"], col, 0.25))
-        c.create_oval(ax - 20, ay - 20, ax + 20, ay + 20, fill=mix("#1f2630", col, 0.45 * fade), outline="")
+        c.create_oval(ax - 20, ay - 20, ax + 20, ay + 20, fill=mix("#171b22", col, 0.45 * fade), outline="")
         c.create_text(ax, ay, text=initials(rec.get("voice") or ""), fill=mix(C["bg"], "#ffffff", fade),
                       font=self.f_title)
 
@@ -546,6 +556,7 @@ class LiveView:
         who = rec.get("client", "?") + (f" ({rec['country']})" if rec.get("country") else "")
         head = (f"{rec.get('voice') or 'default voice'}   ·   {caller(rec)} {who}   ·   "
                 f"{rec.get('format', '')} {rec.get('rate', 48000) // 1000} kHz   ·   {rec['id']}")
+        head = fit(self.f_small, head, int(W * 0.54) - 12 - (tx + cw + 10))
         c.create_text(tx + cw + 10, y + 17, anchor="w", text=head, fill=mix(C["bg"], C["fg"], fade),
                       font=self.f_small)
 
@@ -560,7 +571,7 @@ class LiveView:
             elif i == si:
                 fill = mix(C["bg"], col, (0.6 + 0.4 * math.sin(self.t * 6)) * fade)
             else:
-                fill = "#30363d"
+                fill = "#2a323e"
             c.create_rectangle(bx, y + 33, bx + 14, y + 38, fill=fill, outline="")
             bx += 17
         if segs:
@@ -574,7 +585,7 @@ class LiveView:
         # waveform of what the server has produced, scrolling
         wx0, wx1 = int(W * 0.54), W - 190
         wy = y + h / 2
-        c.create_line(wx0, wy, wx1, wy, fill="#2d333b")
+        c.create_line(wx0, wy, wx1, wy, fill="#2a323e")
         pts_n = max(2, (wx1 - wx0) // 3)
         env = s["env"][:int(s["shown"])][-pts_n:]
         if len(env) >= 2:
@@ -647,42 +658,44 @@ class LiveView:
             return
         y = lay["recent_y"]
         c.create_text(16, y + 10, anchor="w", text="RECENT", fill=C["muted"], font=self.f_small)
-        c.create_line(70, y + 10, W - 16, y + 10, fill="#262c36")
+        c.create_line(70, y + 10, W - 16, y + 10, fill="#232a34")
+        # columns: x of the left edge, or of the right edge for numbers
+        right = {"audio": W - 432, "first audio": W - 352, "speed": W - 292}
+        x_who, x_text = W - 276, 232
         y += 28
+        for name, cx, anchor in [("time", 32, "w"), ("voice", 96, "w"), ("text", x_text, "w"), ("caller", x_who, "w")] + \
+                [(k, v, "e") for k, v in right.items()]:
+            c.create_text(cx, y, anchor=anchor, text=name, fill=C["muted"], font=self.f_small)
+        y += 22
         now = time.time()
         for rec in recent:
-            appear = self.recent_seen.get(rec["id"], -10.0)
-            k = min(1.0, (self.t - appear) / 0.5)
+            k = min(1.0, (self.t - self.recent_seen.get(rec["id"], -10.0)) / 0.5)
             ease = 1 - (1 - k) ** 3
-            x = 16 + (1 - ease) * 120
+            dx = (1 - ease) * 120                      # new rows slide in
             col = END_STYLE.get(rec.get("state"), C["muted"])
             if k < 1:
-                c.create_rectangle(16, y - 10, W - 16, y + 10, fill=mix(C["bg"], col, 0.25 * (1 - k)), outline="")
-            c.create_oval(x, y - 4, x + 8, y + 4, fill=col, outline="")
-            t_end = rec.get("t_end") or now
-            cells = [(x + 16, time.strftime("%H:%M:%S", time.localtime(t_end)), C["muted"]),
-                     (x + 80, (rec.get("voice") or "default")[:16], C["fg"])]
-            for cx, txt, fg in cells:
-                c.create_text(cx, y, anchor="w", text=txt, fill=mix(C["bg"], fg, ease), font=self.f_small)
-            stats = (f"{rec.get('audio_s', 0):.1f} s audio   ttfa {rec['ttfa']} ms   "
-                     f"rtf {(t_end - (rec.get('t_slot') or t_end)) / rec['audio_s']:.2f}"
-                     if rec.get("audio_s") and rec.get("ttfa") is not None else (rec.get("error") or rec.get("state")))
-            stats += f"   {caller(rec)} {rec.get('client', '')}"
-            sx = W - 120 - self.f_small.measure(stats) - 14
+                c.create_rectangle(16, y - 11, W - 16, y + 11, fill=mix(C["bg"], col, 0.25 * (1 - k)), outline="")
+            c.create_oval(16 + dx, y - 4, 24 + dx, y + 4, fill=col, outline="")
+            t_end, audio = rec.get("t_end") or now, rec.get("audio_s") or 0
+            gen = t_end - (rec.get("t_slot") or t_end)
+            failed = rec.get("state") not in ("done", "merged")
             text = " ".join(rec.get("text", "").split())
-            tx0, tw = x + 190, sx - (x + 190) - 16
-            text = fit(self.f_small, text, tw)
-            c.create_text(tx0, y, anchor="w", text=f"“{text}”" if text else "", fill=mix(C["bg"], C["muted"], ease),
-                          font=self.f_small)
-            c.create_text(sx, y, anchor="w", text=stats, fill=mix(C["bg"], C["muted"], ease), font=self.f_small)
+            if failed:                                 # say what happened, it is the news in this row
+                text = f"{rec.get('error') or rec.get('state')} · {text}"
+            cells = [(32, "w", time.strftime("%H:%M:%S", time.localtime(t_end)), C["muted"]),
+                     (96, "w", fit(self.f_small, rec.get("voice") or "default", 126), C["fg"]),
+                     (x_text, "w", fit(self.f_small, text, right["audio"] - 56 - x_text), col if failed else C["fg"]),
+                     (right["audio"], "e", f"{audio:.1f} s" if audio else "—", C["muted"]),
+                     (right["first audio"], "e", f"{rec['ttfa']} ms" if rec.get("ttfa") is not None else "—", C["muted"]),
+                     (right["speed"], "e", f"{audio / gen:.1f}×" if audio and gen > 0.05 else "—", C["muted"]),
+                     (x_who, "w", fit(self.f_small, f"{caller(rec)}  {rec.get('client', '')}", 150), C["muted"])]
+            for cx, anchor, txt, fg in cells:
+                c.create_text(cx + dx, y, anchor=anchor, text=txt, fill=mix(C["bg"], fg, ease), font=self.f_small)
             env = rec.get("env") or []
             if env:
                 ex0, ew = W - 112, 96
                 m = max(env) or 1
-                pts = []
-                for i, v in enumerate(env):
-                    pts += [ex0 + i * ew / len(env), y - 8 * v / m]
-                for i, v in reversed(list(enumerate(env))):
-                    pts += [ex0 + i * ew / len(env), y + 8 * v / m]
+                pts = [v for i, e in enumerate(env) for v in (ex0 + i * ew / len(env), y - 8 * e / m)]
+                pts += [v for i, e in reversed(list(enumerate(env))) for v in (ex0 + i * ew / len(env), y + 8 * e / m)]
                 c.create_polygon(*pts, fill=mix(C["bg"], col, 0.35 * ease), outline=mix(C["bg"], col, 0.8 * ease))
-            y += 22
+            y += ROW_H

@@ -323,8 +323,8 @@ class _Tab(ttk.Frame):
         self.C = colors
 
     def _text(self, parent, **kw):
-        return tk.Text(parent, bg="#0d1117", fg=self.C["fg"], insertbackground=self.C["fg"], borderwidth=0,
-                       padx=10, pady=8, font=("Segoe UI", 11), wrap="word", selectbackground="#264f78", **kw)
+        return tk.Text(parent, bg=self.C["field"], fg=self.C["fg"], insertbackground=self.C["fg"], borderwidth=0,
+                       highlightthickness=0, padx=10, pady=8, font=("Segoe UI", 11), wrap="word", selectbackground="#264f78", **kw)
 
     def _tree(self, parent, columns, widths, height=10):
         t = ttk.Treeview(parent, columns=columns, height=height, style="Dark.Treeview")
@@ -337,10 +337,12 @@ class _Tab(ttk.Frame):
 
 
 def style_trees(style: ttk.Style, c: dict) -> None:
-    style.configure("Dark.Treeview", background="#0d1117", fieldbackground="#0d1117", foreground=c["fg"],
-                    rowheight=26, borderwidth=0, font=("Segoe UI", 10))
+    style.configure("Dark.Treeview", background=c["field"], fieldbackground=c["field"], foreground=c["fg"],
+                    rowheight=28, borderwidth=0, font=("Segoe UI", 10))
     style.configure("Dark.Treeview.Heading", background=c["panel"], foreground=c["muted"], borderwidth=0,
-                    font=("Segoe UI", 9))
+                    font=("Segoe UI", 9), relief="flat", padding=(4, 5))
+    style.map("Dark.Treeview.Heading", background=[("active", c["raised"])])
+    style.layout("Dark.Treeview", [("Treeview.treearea", {"sticky": "nswe"})])       # no border
     style.map("Dark.Treeview", background=[("selected", "#264f78")], foreground=[("selected", "#ffffff")])
     style.configure("TCombobox", fieldbackground=c["panel"], background=c["panel"], foreground=c["fg"],
                     arrowcolor=c["fg"], selectbackground=c["panel"], selectforeground=c["fg"])
@@ -348,8 +350,8 @@ def style_trees(style: ttk.Style, c: dict) -> None:
               selectbackground=[("readonly", c["panel"])], selectforeground=[("readonly", c["fg"])])
     for opt, val in (("background", c["panel"]), ("foreground", c["fg"]), ("selectBackground", "#264f78")):
         style.master.option_add(f"*TCombobox*Listbox.{opt}", val)      # the drop-down list
-    style.configure("Accent.TButton", background="#238636", foreground="#ffffff")
-    style.map("Accent.TButton", background=[("active", "#2ea043"), ("disabled", "#21262d")])
+    style.configure("Accent.TButton", background="#2a6cbf", foreground="#ffffff")
+    style.map("Accent.TButton", background=[("active", "#3987e5"), ("disabled", "#171b22")])
     style.configure("TRadiobutton", background=c["bg"], foreground=c["fg"])
     style.configure("TCheckbutton", background=c["bg"], foreground=c["fg"])
 
@@ -375,31 +377,34 @@ class StudioTab(_Tab):
         top = ttk.Frame(self)
         top.pack(fill="both", expand=True)
         left = ttk.Frame(top)
-        left.pack(side="left", fill="both", expand=True)
+        top.columnconfigure(0, weight=4, uniform="half")        # shares the width at any window size
+        top.columnconfigure(1, weight=3, uniform="half")
+        top.rowconfigure(0, weight=1)
+        left.grid(row=0, column=0, sticky="nsew")
         ttk.Label(left, text="Text to read", foreground=C["muted"]).pack(anchor="w")
-        self.text = self._text(left, height=10)
+        self.text = self._text(left, height=10, width=20)
         self.text.pack(fill="both", expand=True, pady=(2, 6))
         self.text.insert("1.0", "Xin chào! Đây là VieNeu-TTS chạy ngay trên máy này.\n\n"
                                 "Bạn có thể gõ một đoạn văn bất kỳ, chọn giọng đọc, rồi bấm Generate.")
         row = ttk.Frame(left)
         row.pack(fill="x")
         ttk.Label(row, text="Voice").pack(side="left")
-        self.voice = ttk.Combobox(row, width=22, state="readonly", values=["(default)"])
+        self.voice = ttk.Combobox(row, width=14, state="readonly", values=["(default)"])
         self.voice.set("(default)")
-        self.voice.pack(side="left", padx=(6, 14))
-        ttk.Label(row, text="Sample rate").pack(side="left")
+        self.voice.pack(side="left", padx=(6, 8))
+        ttk.Label(row, text="Rate").pack(side="left")
         self.rate_box = ttk.Combobox(row, width=8, state="readonly", values=["48000", "24000"])
         self.rate_box.set("48000")
-        self.rate_box.pack(side="left", padx=(6, 14))
+        self.rate_box.pack(side="left", padx=(6, 8))
         self.b_gen = ttk.Button(row, text="Generate", style="Accent.TButton", command=self._generate)
         self.b_gen.pack(side="left")
         self.b_cancel = ttk.Button(row, text="Cancel", command=self._cancel, state="disabled")
         self.b_cancel.pack(side="left", padx=6)
-        self.l_status = ttk.Label(row, text="", foreground=C["muted"])
-        self.l_status.pack(side="left", padx=8)
+        self.l_status = ttk.Label(left, text="", foreground=C["muted"])       # own line: never pushed out of view
+        self.l_status.pack(fill="x", pady=(6, 0))
 
         right = ttk.Frame(top, padding=(12, 0, 0, 0))
-        right.pack(side="left", fill="both", expand=True)
+        right.grid(row=0, column=1, sticky="nsew")
         ttk.Label(right, text="Transcript (click a line to play from there)", foreground=C["muted"]).pack(anchor="w")
         tf = ttk.Frame(right)
         tf.pack(fill="both", expand=True, pady=(2, 0))
@@ -413,7 +418,7 @@ class StudioTab(_Tab):
 
         wave = ttk.Frame(self, padding=(0, 10, 0, 0))
         wave.pack(fill="x")
-        self.wave = tk.Canvas(wave, height=96, bg="#0d1117", highlightthickness=0)
+        self.wave = tk.Canvas(wave, height=96, bg=self.C["field"], highlightthickness=0)
         self.wave.pack(fill="x")
         self.wave.bind("<Button-1>", self._seek_click)
         self.wave.bind("<Configure>", lambda e: self._draw_wave(full=True))
@@ -694,6 +699,8 @@ class LibraryTab(_Tab):
         self.l_status = ttk.Label(bar, text="", foreground=C["muted"], wraplength=760)
         self.l_status.pack(side="left", padx=8)
 
+        player = ttk.Frame(self, style="Card.TFrame", padding=(12, 10))
+        player.pack(side="bottom", fill="x", pady=(8, 0))      # before the panes: they get what is left
         panes = ttk.Panedwindow(self, orient="horizontal")
         panes.pack(fill="both", expand=True, pady=(8, 0))
         tf = ttk.Frame(panes)
@@ -734,8 +741,6 @@ class LibraryTab(_Tab):
         self.tree.tag_configure("playing", background="#1f3a2a", foreground="#7ee787")
         self.tree.bind("<Double-1>", lambda e: self._play_selected())
 
-        player = ttk.Frame(self, style="Card.TFrame", padding=(12, 10))
-        player.pack(fill="x", pady=(8, 0))
         top = tk.Frame(player, bg=C["panel"])
         top.pack(fill="x")
         for text, fn in (("⏮", self._prev), ("▶  Play", self._play_selected), ("❚❚", self._pause),
