@@ -20,7 +20,7 @@ Gói Free của ElevenLabs chỉ dùng phi thương mại. Không dùng audio El
    ```bash
    ELEVENLABS_API_KEY=...            # nên tạo khóa chỉ có quyền Text to Speech
    VIENEU_STUDIO_KEY=...             # tự đặt, phải khác VIENEU_API_KEY
-   VIENEU_ELEVENLABS_MONTHLY_CHARS=75000
+   VIENEU_ELEVENLABS_MONTHLY_CHARS=40000
    ```
 
 2. Tạo `elevenlabs_voices.json` ở thư mục gốc của repo, lưu dạng UTF-8. `voice_id` là mã của giọng **đã lưu** trong tài khoản, không phải mã bản nghe thử của Voice Design:

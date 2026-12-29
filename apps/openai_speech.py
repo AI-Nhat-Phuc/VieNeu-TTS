@@ -106,7 +106,7 @@ Environment:
                         request, for the owner's own videos: only a caller whose
                         Bearer key is VIENEU_STUDIO_KEY sees or uses them. Names and
                         ids in VIENEU_ELEVENLABS_VOICES (elevenlabs_voices.json);
-                        VIENEU_ELEVENLABS_MONTHLY_CHARS=75000 (docs/elevenlabs.vi.md)
+                        VIENEU_ELEVENLABS_MONTHLY_CHARS=40000 (docs/elevenlabs.vi.md)
     VIENEU_WATERMARK=1                 HOST=127.0.0.1  PORT=8000
                                        (HOST=0.0.0.0 to serve other machines; the
                                        Docker profiles set it)
