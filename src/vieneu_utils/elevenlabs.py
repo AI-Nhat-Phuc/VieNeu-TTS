@@ -4,7 +4,7 @@ A text may switch between VieNeu voices and ElevenLabs voices with ``[voice=…]
 the ElevenLabs lines are fetched here, before the model starts, and laid into the
 same audio. They are for the owner's own videos, not for every caller of the API:
 ElevenLabs' plans up to Pro do not allow serving its speech to other end users, so
-the server offers these voices only to requests carrying ``VIENEU_STUDIO_KEY``.
+the server offers these voices only to requests carrying ``VIENEU_STUDIO_KEY`` in ``X-VieNeu-Studio``.
 Their audio is never enrolled as a VieNeu voice or used as training data.
 
 Every line is kept on disk by what it says and how, so rendering a video again costs

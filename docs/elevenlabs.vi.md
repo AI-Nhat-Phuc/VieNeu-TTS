@@ -7,9 +7,20 @@ Một lần gọi `POST /v1/audio/speech` trả về một file, trong đó câu
 [voice=Bà Thơm-emotions] [whispers] Cháu về rồi đấy à? [reset]
 ```
 
+Header `X-VieNeu-Studio` bật giọng ElevenLabs cho lời gọi đó. Khóa `Authorization` vẫn như cũ:
+
+```bash
+curl -sS https://tts.falevon.com/v1/audio/speech \
+  -H "Authorization: Bearer $VIENEU_API_KEY" -H "X-VieNeu-Studio: $VIENEU_STUDIO_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"voice":"Quỳnh Anh","input":"Có tiếng gõ cửa. [voice=Bà Thơm-emotions] Ai đấy?"}' -o canh-1.wav
+```
+
+Kết quả có header `X-VieNeu-ElevenLabs-Parts` cho biết bao nhiêu đoạn do ElevenLabs đọc.
+
 ## Ai dùng được
 
-Chỉ lời gọi mang khóa `VIENEU_STUDIO_KEY` mới thấy và dùng được giọng ElevenLabs. Với khóa thường (`VIENEU_API_KEY`), các giọng này không có trong `GET /v1/voices` và bị trả lỗi `400 unknown voice`. Lý do: các gói ElevenLabs từ Free đến Pro không cho cung cấp giọng của họ tới người dùng cuối của một dịch vụ khác. Đừng đặt khóa này vào Falevon hay trang web công khai.
+Chỉ lời gọi có header `X-VieNeu-Studio` đúng khóa mới thấy và dùng được giọng ElevenLabs. Không có header, server chạy y như trước: các giọng này không có trong `GET /v1/voices` và bị trả lỗi `400 unknown voice`. Header sai khóa bị trả `401`. Lý do: các gói ElevenLabs từ Free đến Pro không cho cung cấp giọng của họ tới người dùng cuối của một dịch vụ khác. Đừng đặt khóa này vào Falevon hay trang web công khai.
 
 Gói Free của ElevenLabs chỉ dùng phi thương mại. Không dùng audio ElevenLabs làm giọng mẫu (`POST /v1/voices`) hay dữ liệu train cho VieNeu.
 
@@ -44,7 +55,7 @@ Gói Free của ElevenLabs chỉ dùng phi thương mại. Không dùng audio El
 
 - Câu đã đọc được lưu ở `~/.cache/vieneu/elevenlabs` (đổi bằng `VIENEU_ELEVENLABS_DIR`). Đọc lại đúng câu đó với đúng giọng đó không tốn thêm.
 - Mỗi tháng gửi tối đa `VIENEU_ELEVENLABS_MONTHLY_CHARS` ký tự, tính cả tag. Lời gọi vượt mức bị trả lỗi `402` trước khi gửi bất kỳ câu nào.
-- `GET /v1/elevenlabs/usage` (khóa studio) cho biết đã dùng bao nhiêu. Số này do server tự đếm, chỉ gồm những gì gửi qua server.
+- `GET /v1/elevenlabs/usage` (kèm header) cho biết đã dùng bao nhiêu. Số này do server tự đếm, chỉ gồm những gì gửi qua server.
 - Model mặc định là `eleven_v4`; đổi bằng `VIENEU_ELEVENLABS_MODEL`.
 
 Nên gửi từng cảnh thay vì cả chương: server lấy xong mọi câu ElevenLabs rồi mới trả tiếng đầu tiên, nên đoạn quá dài có thể bị đường truyền ngắt vì chờ lâu. Gửi lại thì các câu đã lấy được không tốn tiền lần nữa.

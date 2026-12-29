@@ -13,8 +13,8 @@ from apps import openai_speech as api
 from test_openai_speech import FakeTTS
 from vieneu_utils import elevenlabs as el
 
-STUDIO = {"Authorization": "Bearer studio"}
 PUBLIC = {"Authorization": "Bearer public"}
+STUDIO = {**PUBLIC, "X-VieNeu-Studio": "studio"}
 BA = "Bà Thơm-emotions"
 
 
@@ -66,7 +66,7 @@ def _used(client):
 
 def test_one_request_joins_both_engines(client, remote):
     r = _say(client, f"[voice=Mai Anh] Mở cửa. [voice={BA}] [thở dài] Vào đây. [reset] Hết.")
-    assert r.status_code == 200
+    assert r.status_code == 200 and r.headers["X-VieNeu-ElevenLabs-Parts"] == "1"
     assert api.ENGINE.tts.texts[-2:] == [" Mở cửa. ", " Hết."]        # VieNeu's own lines only
     (req, body), = remote.sent
     assert body == {"text": "[sighs] Vào đây.", "model_id": "eleven_v4", "language_code": "vi"}
@@ -76,7 +76,7 @@ def test_one_request_joins_both_engines(client, remote):
     assert api.ENGINE.active == 0
 
 
-def test_only_the_studio_key_reaches_them(client, remote):
+def test_only_the_studio_header_reaches_them(client, remote):
     for body in ({"input": "Chào.", "voice": BA}, {"input": f"[voice={BA}] Chào."}):
         r = client.post("/v1/audio/speech", json=body, headers=PUBLIC)
         assert r.status_code == 400 and "unknown voice" in r.json()["error"]["message"]
@@ -84,7 +84,8 @@ def test_only_the_studio_key_reaches_them(client, remote):
     names = [v["id"] for v in client.get("/v1/voices", headers=PUBLIC).json()["data"]]
     assert BA not in names and "Mai Anh" in names
     assert BA in [v["id"] for v in client.get("/v1/voices", headers=STUDIO).json()["data"]]
-    assert client.get("/v1/voices", headers={"Authorization": "Bearer x"}).status_code == 401
+    assert _say(client, "Chào.", {**PUBLIC, "X-VieNeu-Studio": "guess"}, voice=BA).status_code == 401
+    assert _say(client, "Chào.", {"X-VieNeu-Studio": "studio"}, voice=BA).status_code == 401   # not instead of the API key
     assert _say(client, "Chào.", PUBLIC).status_code == 200
     assert remote.sent == []
 
@@ -143,6 +144,11 @@ def test_speed_and_volume_apply(client):
     assert len(fast) == pytest.approx(len(plain) / 2, rel=0.1)
     peak = [np.abs(np.frombuffer(x, "<i2").astype(int)).max() for x in (plain, fast)]
     assert peak[1] == pytest.approx(peak[0] / 2, rel=0.15)
+
+
+def test_asking_while_they_are_off_is_an_error(client, monkeypatch):
+    monkeypatch.setattr(api.ENGINE, "eleven", None)
+    assert _say(client, "Chào.").status_code == 503
 
 
 def test_their_names_cannot_be_enrolled(client):

@@ -103,8 +103,9 @@ Environment:
                         0 = off. They are kept in VIENEU_VARIANT_DIR
                         (~/.cache/vieneu/variants; 0 = memory only) across restarts
     ELEVENLABS_API_KEY=...  VIENEU_STUDIO_KEY=...  ElevenLabs voices in the same
-                        request, for the owner's own videos: only a caller whose
-                        Bearer key is VIENEU_STUDIO_KEY sees or uses them. Names and
+                        request, for the owner's own videos: only a request with
+                        the header X-VieNeu-Studio: <VIENEU_STUDIO_KEY>, next to
+                        the usual Bearer key, sees or uses them. Names and
                         ids in VIENEU_ELEVENLABS_VOICES (elevenlabs_voices.json);
                         VIENEU_ELEVENLABS_MONTHLY_CHARS=40000 (docs/elevenlabs.vi.md)
     VIENEU_WATERMARK=1                 HOST=127.0.0.1  PORT=8000
@@ -608,22 +609,25 @@ def _prewarm_loop(eng: Engine, jobs: list, poll_s: float = 1.0) -> None:
 
 # ── auth / errors in OpenAI's shape ───────────────────────────────────────────
 
-def _has_key(authorization: Optional[str], key: Optional[str]) -> bool:
-    return bool(key) and hmac.compare_digest((authorization or "").encode(), f"Bearer {key}".encode())
-
-
 def _auth(authorization: Optional[str] = Header(default=None)) -> None:
     key = os.environ.get("VIENEU_API_KEY")
-    if key and not _has_key(authorization, key) and not _has_key(authorization, os.environ.get("VIENEU_STUDIO_KEY")):
+    if key and not hmac.compare_digest((authorization or "").encode(), f"Bearer {key}".encode()):
         raise HTTPException(401, "invalid api key")
 
 
 def _eleven_for(eng: Engine, request: Optional[Request]) -> Optional[ElevenLabs]:
-    """The ElevenLabs voices, for the owner's key only; None for everyone else."""
-    if eng.eleven is None or request is None:
+    """The ElevenLabs voices, for a request that asks for them with the owner's key in
+    ``X-VieNeu-Studio``; None without that header. A wrong key, or voices that are off,
+    is an error: the caller meant to use them."""
+    given = request.headers.get("x-vieneu-studio") if request is not None else None
+    if given is None:
         return None
-    ok = _has_key(request.headers.get("authorization"), os.environ.get("VIENEU_STUDIO_KEY"))
-    return eng.eleven if ok else None
+    key = os.environ.get("VIENEU_STUDIO_KEY")
+    if not key or not hmac.compare_digest(given.encode(), key.encode()):
+        raise HTTPException(401, "invalid X-VieNeu-Studio key")
+    if eng.eleven is None:
+        raise HTTPException(503, "ElevenLabs voices are off; see the server's log")
+    return eng.eleven
 
 
 def _error(status: int, message: str, code: Optional[str] = None, headers=None) -> JSONResponse:
@@ -645,8 +649,9 @@ def _cors_origins() -> list:
 app = FastAPI(title="VieNeu-TTS speech API", version="1.0")
 # No credentials: the key travels in a header, never in a cookie.
 app.add_middleware(CORSMiddleware, allow_origins=_cors_origins(), allow_methods=["GET", "POST"],
-                   allow_headers=["Authorization", "Content-Type", "X-VieNeu-No-Wait", "X-VieNeu-No-Merge"],
-                   expose_headers=["Retry-After", "X-VieNeu-Merged-Into"], max_age=86400)
+                   allow_headers=["Authorization", "Content-Type", "X-VieNeu-No-Wait", "X-VieNeu-No-Merge",
+                                  "X-VieNeu-Studio"],
+                   expose_headers=["Retry-After", "X-VieNeu-Merged-Into", "X-VieNeu-ElevenLabs-Parts"], max_age=86400)
 
 
 @app.exception_handler(HTTPException)
@@ -1146,6 +1151,8 @@ def speech(req: SpeechRequest, request: Request = None):
     headers = {"X-Request-Id": rid, "X-Sample-Rate": str(req.sample_rate), "Cache-Control": "no-store"}
     if leader != rid:
         headers["X-VieNeu-Merged-Into"] = leader
+    if eleven is not None:
+        headers["X-VieNeu-ElevenLabs-Parts"] = str(sum(eleven.voice(p.prosody.voice) is not None for p in parts))
     ignored = [k for k in ("instructions",) if getattr(req, k) is not None]
     if ignored:
         headers["X-VieNeu-Ignored"] = ",".join(ignored)
@@ -1182,7 +1189,7 @@ def voices(request: Request):
 
 @app.get("/v1/elevenlabs/usage", dependencies=[Depends(_auth)])
 def elevenlabs_usage(request: Request):
-    """Characters sent to ElevenLabs this month, for the owner's key only."""
+    """Characters sent to ElevenLabs this month, for the owner only."""
     eleven = _eleven_for(engine(), request)
     if eleven is None:
         raise HTTPException(404, "Not Found")
