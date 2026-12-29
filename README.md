@@ -458,6 +458,7 @@ with client.audio.speech.with_streaming_response.create(
 - Pitch changes keep the timbre (formants) and blend in half of the voice's own speaker embedding, so a higher or lower voice is still the same person (speaker-encoder similarity 0.73–0.87 to the plain voice, 0.27–0.44 before). The model follows ~70–80 % of the requested change; the server moves the reference further to make up for it.
 - An out-of-range value or an unknown voice in a tag → `400`, before any audio.
 - **Other emotions** (happy, sad, whispering…): `instructions` is still ignored. The most convincing way is to clone a voice from a clip spoken in that mood (`POST /v1/voices`) and switch to it with `[voice=…]`.
+- **ElevenLabs voices in the same request** (self-hosting, for your own videos): lines in an ElevenLabs voice are fetched, levelled, cached and joined with VieNeu's, behind a separate key and a monthly character limit. See [docs/elevenlabs.vi.md](docs/elevenlabs.vi.md).
 - Details and measurements: [docs/streaming.md](docs/streaming.md).
 
 #### Desktop monitor (Windows)

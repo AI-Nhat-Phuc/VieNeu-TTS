@@ -22,3 +22,5 @@ merged_models_cache/
 
 # Voices enrolled through POST /v1/voices (saved so they survive a restart)
 voices_custom/
+# ElevenLabs voice names and ids of this machine (docs/elevenlabs.vi.md)
+elevenlabs_voices.json

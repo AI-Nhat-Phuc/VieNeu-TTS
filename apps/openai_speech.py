@@ -102,6 +102,11 @@ Environment:
                         idle, for VIENEU_PREWARM_VOICES=a,b (default: every voice);
                         0 = off. They are kept in VIENEU_VARIANT_DIR
                         (~/.cache/vieneu/variants; 0 = memory only) across restarts
+    ELEVENLABS_API_KEY=...  VIENEU_STUDIO_KEY=...  ElevenLabs voices in the same
+                        request, for the owner's own videos: only a caller whose
+                        Bearer key is VIENEU_STUDIO_KEY sees or uses them. Names and
+                        ids in VIENEU_ELEVENLABS_VOICES (elevenlabs_voices.json);
+                        VIENEU_ELEVENLABS_MONTHLY_CHARS=75000 (docs/elevenlabs.vi.md)
     VIENEU_WATERMARK=1                 HOST=127.0.0.1  PORT=8000
                                        (HOST=0.0.0.0 to serve other machines; the
                                        Docker profiles set it)
@@ -136,6 +141,7 @@ from pydantic import BaseModel, Field
 
 from vieneu import Vieneu
 from vieneu_utils.vi_prosody import VOICE_REVISION
+from vieneu_utils.elevenlabs import ElevenLabs, ElevenLabsError, Line, nfc, spoken_text
 from vieneu_utils.custom_voices import custom_voices_dir, load_custom_voices, save_custom_voice
 from vieneu_utils.prosody import (Leveler, Part, Prosody, ProsodyError, Shifter, apply_gain,
                                    clauses, plan_for, split_prosody)
@@ -190,6 +196,7 @@ class Engine:
             log.info("custom voices: %s (%d loaded)", self._custom_dir,
                      sum(1 for n in self.tts._preset_voices if n not in self.builtin_voices))
         self.watermark = os.environ.get("VIENEU_WATERMARK", "1") != "0"
+        self.eleven = ElevenLabs.from_env()      # None = off
         # GPU: the scheduler batches every stream. CPU: the ONNX engine interleaves
         # calls frame by frame, but they share the cores — measured on a 6-core
         # desktop, fp32 keeps one stream real-time (RTF 0.58; two → 1.19), int8
@@ -601,10 +608,22 @@ def _prewarm_loop(eng: Engine, jobs: list, poll_s: float = 1.0) -> None:
 
 # ── auth / errors in OpenAI's shape ───────────────────────────────────────────
 
+def _has_key(authorization: Optional[str], key: Optional[str]) -> bool:
+    return bool(key) and hmac.compare_digest((authorization or "").encode(), f"Bearer {key}".encode())
+
+
 def _auth(authorization: Optional[str] = Header(default=None)) -> None:
     key = os.environ.get("VIENEU_API_KEY")
-    if key and not hmac.compare_digest((authorization or "").encode(), f"Bearer {key}".encode()):
+    if key and not _has_key(authorization, key) and not _has_key(authorization, os.environ.get("VIENEU_STUDIO_KEY")):
         raise HTTPException(401, "invalid api key")
+
+
+def _eleven_for(eng: Engine, request: Optional[Request]) -> Optional[ElevenLabs]:
+    """The ElevenLabs voices, for the owner's key only; None for everyone else."""
+    if eng.eleven is None or request is None:
+        return None
+    ok = _has_key(request.headers.get("authorization"), os.environ.get("VIENEU_STUDIO_KEY"))
+    return eng.eleven if ok else None
 
 
 def _error(status: int, message: str, code: Optional[str] = None, headers=None) -> JSONResponse:
@@ -727,19 +746,37 @@ def _prosody_parts(req: SpeechRequest):
     return split_prosody(req.input, base) or [Part(req.input, base)]
 
 
-def _shaped_stream(eng: Engine, req: SpeechRequest, rec: Optional[dict]) -> Iterator[np.ndarray]:
+def _eleven_clips(eleven: ElevenLabs, req: SpeechRequest) -> dict:
+    """{part index: 48 kHz audio} for the parts ElevenLabs speaks. Speed, pitch and
+    volume are made here (its v4 model has no such settings); effort is a [shouting] tag."""
+    lines = {i: Line(v, spoken_text(p.text, p.prosody.effort)) for i, p in enumerate(_prosody_parts(req))
+             if (v := eleven.voice(p.prosody.voice)) is not None}
+    if not lines:
+        return {}
+    return dict(zip(lines, eleven.speak(list(lines.values()), SAMPLE_RATE)))
+
+
+def _shaped_stream(eng: Engine, req: SpeechRequest, rec: Optional[dict],
+                   clips: Optional[dict] = None) -> Iterator[np.ndarray]:
     """48 kHz chunks for ``req``: each part of the input spoken in its own voice,
     speed, pitch, volume and effort. Natively (default) the voice's reference is
     reshaped so the model speaks that way itself and only the small rest is DSP
     (see vieneu_utils/prosody.py); ``VIENEU_PROSODY=dsp`` does it all as DSP.
     With effort each clause is its own generation and a leveler holds the
     loudness, so a shout stays loud to the end.
-    Plain text with none of them set is one untouched call."""
+    Plain text with none of them set is one untouched call. ``clips`` holds the
+    parts ElevenLabs has already spoken."""
     parts = _prosody_parts(req)
     native = os.environ.get("VIENEU_PROSODY", "native") != "dsp" and hasattr(eng.tts, "voice_variant")
     seen: list = []                                  # text chunks of earlier calls, for the monitor
-    for part in parts:
+    for i, part in enumerate(parts):
         p = part.prosody
+        if clips and i in clips:
+            shift = Shifter(p.speed, p.pitch, SAMPLE_RATE)
+            y = clips[i] if shift.identity else np.concatenate(
+                [shift(clips[i]), shift(np.zeros(0, np.float32), last=True)])
+            yield apply_gain(y, p.volume)
+            continue
         plan = plan_for(p, native)
         voice = p.voice
         if plan.reshapes_reference:
@@ -790,7 +827,7 @@ def _shaped_stream(eng: Engine, req: SpeechRequest, rec: Optional[dict]) -> Iter
 
 
 def _speech_chunks(eng: Engine, req: SpeechRequest, rid: str, slot: _Slot,
-                   rec: Optional[dict] = None) -> Iterator[np.ndarray]:
+                   rec: Optional[dict] = None, clips: Optional[dict] = None) -> Iterator[np.ndarray]:
     """float32 chunks at ``req.sample_rate``; logs TTFA / RTF; holds one stream slot."""
     t0 = time.perf_counter()
     first = None
@@ -804,7 +841,7 @@ def _speech_chunks(eng: Engine, req: SpeechRequest, rid: str, slot: _Slot,
             ACTIVITY.set(rec, _busy=time.monotonic() if on else None)
     busy(True)
     try:
-        for chunk in _shaped_stream(eng, req, rec):
+        for chunk in _shaped_stream(eng, req, rec, clips):
             busy(True)
             if chunk is None or len(chunk) == 0:
                 continue
@@ -839,17 +876,30 @@ def _speech_chunks(eng: Engine, req: SpeechRequest, rid: str, slot: _Slot,
                  f"{total/audio_s:.2f}" if audio_s else "-", eng.active)
 
 
-def _leader_source(eng: Engine, req: SpeechRequest, rid: str, rec: dict, wait: bool) -> Iterator[np.ndarray]:
+def _leader_source(eng: Engine, req: SpeechRequest, rid: str, rec: dict, wait: bool,
+                   eleven: Optional[ElevenLabs] = None) -> Iterator[np.ndarray]:
     """Take a stream slot (429 if none comes), then speak ``req``. Lazy: the slot
     is taken on the first pull, so a request merged into this one while it is
-    still queued waits with it instead of queuing for a slot of its own."""
+    still queued waits with it instead of queuing for a slot of its own.
+    ElevenLabs' lines come first: waiting for them holds no slot and is not
+    mistaken for a hanging engine, and a refusal is still a real error status."""
+    clips = None
+    if eleven is not None:
+        try:
+            clips = _eleven_clips(eleven, req)
+        except ElevenLabsError as e:
+            ACTIVITY.finish(rid, "error", str(e)[:200])
+            raise HTTPException(e.status, str(e)) from None
+        except Exception as e:  # noqa: BLE001 - recorded for the monitor, then re-raised
+            ACTIVITY.finish(rid, "error", repr(e)[:200])
+            raise
     try:
         eng.acquire(wait=wait)
     except HTTPException:
         ACTIVITY.finish(rid, "rejected", "server busy (429)")
         raise
     ACTIVITY.set(rec, state="prefill", t_slot=time.time())
-    yield from _speech_chunks(eng, req, rid, _Slot(eng), rec)
+    yield from _speech_chunks(eng, req, rid, _Slot(eng), rec, clips)
 
 
 class _Broadcast:
@@ -984,7 +1034,7 @@ MERGES = _Merges()
 
 
 def _merge_key(eng: Engine, req: SpeechRequest) -> tuple:
-    voice = eng.tts.resolve_voice_name(req.voice) if req.voice else None
+    voice = (eng.tts.resolve_voice_name(req.voice) or req.voice) if req.voice else None   # or an ElevenLabs one
     return (req.input, voice, req.temperature, req.top_k, req.top_p, req.repetition_penalty,
             req.max_chars, req.sample_rate, req.speed or 1.0, req.pitch, req.volume, req.effort)
 
@@ -1042,7 +1092,11 @@ def speech(req: SpeechRequest, request: Request = None):
         raise HTTPException(400, "stream_format must be 'audio' or 'sse'")
     if req.sample_rate not in RATES:
         raise HTTPException(400, f"sample_rate must be one of {RATES}")
-    if req.voice and eng.tts.resolve_voice_name(req.voice) is None:
+    eleven = _eleven_for(eng, request)
+
+    def known(name: str) -> bool:
+        return eng.tts.resolve_voice_name(name) is not None or (eleven is not None and eleven.voice(name) is not None)
+    if req.voice and not known(req.voice):
         raise HTTPException(400, f"unknown voice '{req.voice}'; see GET /v1/voices")
     try:
         parts = _prosody_parts(req)
@@ -1050,7 +1104,7 @@ def speech(req: SpeechRequest, request: Request = None):
         raise HTTPException(400, str(e)) from None
     for part in parts:
         v = part.prosody.voice
-        if v and eng.tts.resolve_voice_name(v) is None:
+        if v and not known(v):
             raise HTTPException(400, f"unknown voice '{v}' in [voice=…]; see GET /v1/voices")
     if eng.stream_error() is not None:
         # Say so now: once the 200 headers are out, a failure only truncates the body.
@@ -1064,7 +1118,7 @@ def speech(req: SpeechRequest, request: Request = None):
     if os.environ.get("VIENEU_MERGE", "1") != "0" and h.get("x-vieneu-no-merge") != "1":
         window = int(float(os.environ.get("VIENEU_MERGE_WINDOW", "30")) * req.sample_rate)
         leader, it = MERGES.join_or_lead(_merge_key(eng, req),
-                                         lambda: _leader_source(eng, req, rid, rec, wait), rid, window)
+                                         lambda: _leader_source(eng, req, rid, rec, wait, eleven), rid, window)
         if leader == rid:
             # Its record follows the generation, which outlives this caller when
             # others merged into it: closed by the stream, or by _Broadcast._leave.
@@ -1075,7 +1129,7 @@ def speech(req: SpeechRequest, request: Request = None):
             chunks = _merged_chunks(it, rid, rec, req.sample_rate)
             weakref.finalize(chunks, ACTIVITY.finish, rid, "cancelled")   # no-op once it finished
     else:
-        chunks = _leader_source(eng, req, rid, rec, wait)
+        chunks = _leader_source(eng, req, rid, rec, wait, eleven)
         weakref.finalize(chunks, ACTIVITY.finish, rid, "cancelled")   # no-op once the stream finished
     # Wait for the first audio before sending headers: a request that fails
     # before producing any (a crashed backbone, a bad voice file, a full server)
@@ -1116,8 +1170,26 @@ def models():
 
 
 @app.get("/v1/voices", dependencies=[Depends(_auth)])
-def voices():
-    return {"object": "list", "data": engine().voices()}
+def voices(request: Request):
+    eng = engine()
+    data = eng.voices()
+    eleven = _eleven_for(eng, request)
+    if eleven is not None:
+        data += [{"id": v.name, "name": v.name, "description": v.description, "gender": v.gender,
+                  "featured": None, "aliases": [], "provider": "elevenlabs"} for v in eleven.voices.values()]
+    return {"object": "list", "data": data}
+
+
+@app.get("/v1/elevenlabs/usage", dependencies=[Depends(_auth)])
+def elevenlabs_usage(request: Request):
+    """Characters sent to ElevenLabs this month, for the owner's key only."""
+    eleven = _eleven_for(engine(), request)
+    if eleven is None:
+        raise HTTPException(404, "Not Found")
+    try:
+        return eleven.usage()
+    except ElevenLabsError as e:
+        raise HTTPException(e.status, str(e)) from None
 
 
 # A voice name is a label: letters/digits (any script), spaces, dots, dashes,
@@ -1145,6 +1217,8 @@ def add_voice(name: str = Form(...), file: UploadFile = File(...), denoise: bool
     if name in eng.builtin_voices:
         # add_voice would replace it for every client, including the default voice.
         raise HTTPException(409, f"'{name}' is a built-in voice; choose another name")
+    if eng.eleven is not None and eng.eleven.voice(nfc(name)) is not None:
+        raise HTTPException(409, f"'{name}' is reserved; choose another name")
     # The suffix only picks the decoder; it is mapped to a constant, never taken from the client.
     ext = _CLIP_EXTS.get(os.path.splitext(file.filename or "")[1].lower(), ".wav")
     data = file.file.read(_MAX_CLIP_BYTES + 1)
