@@ -114,6 +114,7 @@ def test_live_view_follows_a_request_to_recent():
     root.withdraw()
     try:
         c = tk.Canvas(root, width=1300, height=800)
+        c.winfo_width, c.winfo_height = lambda: 1300, lambda: 800      # the hidden window is never laid out
         v = LiveView(c, COLORS, "tts.example.com")
         eng = {"max_streams": 6, "backbone": "llama.cpp", "backbone_gpu": True, "acoustic": "int8"}
         v.update({"live": [_rec("spk-1", "streaming", 30)], "recent": [], "engine": eng})
@@ -124,10 +125,45 @@ def test_live_view_follows_a_request_to_recent():
             assert v.frame(0.05)                           # something is moving
         assert any(p["kind"] == "text" for p in v.particles)
         assert any(p["kind"] == "audio" for p in v.particles)
-        done = dict(_rec("spk-1", "done", 250), t_end=1.0, env=[0.1] * 64)
+        done = dict(_rec("spk-1", "done", 250), purpose={"title": "Chương một"}, t_end=1.0, env=[0.1] * 64)
         v.update({"live": [], "recent": [done], "engine": eng})
         for _ in range(30):
             v.frame(0.05)
         assert "spk-1" not in v.streams and c.find_withtag("recent")
+        assert any("Chương một" in c.itemcget(i, "text") for i in c.find_withtag("recent") if c.type(i) == "text")
     finally:
         root.destroy()
+
+
+def test_purpose_says_what_a_request_is_for():
+    from apps.monitor_live import purpose
+    names = {"w-1": "Trăng Non"}.get
+    rec = {"source": "story-services/drain",
+           "purpose": {"world": "w-1", "chapter": "c-1", "title": "Chương một", "part": 3, "of": 80}}
+    assert purpose(rec, names) == ("Trăng Non › Chương một", "sentence 3/80", "made ahead, nobody waiting")
+    rec["purpose"] = {"world": "abcdefgh-9", "chapter": "12345678-9"}      # names not known (yet)
+    assert purpose(rec, names)[0] == "world abcdefgh › chapter 12345678"
+    rec["purpose"] = {"chapter": "broadcast:b_2026-12-30_sang", "world": "w-1", "part": 1, "of": 9}
+    assert purpose(rec, names)[:2] == ("Radio session 2026-12-30 sang", "sentence 1/9")
+    assert purpose({"source": "", "agent": "curl/8"}) == ("", "", "")           # an older server, another client
+
+
+def test_world_names_are_asked_once_in_the_background():
+    from apps.monitor_audio import WorldNames
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        return (200, {"name": "Trăng  Non"}) if url.startswith("https://b/") else (404, None)
+
+    def wait(names, wid):
+        end = time.time() + 5
+        while names.get(wid) is None and time.time() < end:
+            time.sleep(0.01)
+        return names.get(wid)
+
+    names = WorldNames(fetch, ("https://a", "https://b"))
+    assert wait(names, "w-1") == "Trăng Non" and names.get("w-1") == "Trăng Non"
+    assert asked == ["https://a/api/worlds/w-1", "https://b/api/worlds/w-1"]
+    assert names.get("../admin?x=") == "" and len(asked) == 2                # never into a URL
+    assert wait(WorldNames(lambda url: (403, None), ("https://a",)), "w-2") == ""   # private: no name to show

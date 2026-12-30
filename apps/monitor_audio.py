@@ -487,6 +487,10 @@ class StudioTab(_Tab):
             req = urllib.request.Request(self.local_url + "/v1/audio/speech", data=json.dumps(body).encode(),
                                          method="POST", headers={"Content-Type": "application/json",
                                                                  "User-Agent": "vieneu-studio",
+                                                                 "X-VieNeu-Source": "monitor/studio",
+                                                                 "X-VieNeu-For": urllib.parse.urlencode(
+                                                                     {"title": sentences[0][0][:80], "part": i + 1,
+                                                                      "of": len(sentences)}),
                                                                  **({"Authorization": f"Bearer {self.key}"}
                                                                     if self.key else {})})
             try:
@@ -1122,6 +1126,36 @@ def fetch_status(url: str, timeout: float = 8.0):
         return e.code, None
     except Exception:
         return 0, None
+
+
+class WorldNames:
+    """World id -> its title, for the Live page: asked once from Falevon's public API in the
+    background, so ``get`` never waits (None until the answer is in, "" for a world it does not show)."""
+    RETRY_S = 60.0
+
+    def __init__(self, fetch=fetch_status, sites=tuple(s[0] for s in SITES.values())):
+        self._fetch, self._sites = fetch, sites
+        self._names: dict = {}           # id -> title, or None while asked for / after a failure
+        self._again: dict = {}           # id -> when a site that did not answer may be asked again
+
+    def get(self, wid: str) -> str | None:
+        if not re.fullmatch(r"[\w-]{1,64}", wid or "", re.A):      # it goes into a URL
+            return ""
+        if self._names.get(wid) is None and time.monotonic() >= self._again.get(wid, 0.0):
+            self._again[wid] = time.monotonic() + self.RETRY_S
+            threading.Thread(target=self._load, args=(wid,), daemon=True).start()
+        return self._names.get(wid)
+
+    def _load(self, wid):
+        statuses = []
+        for site in self._sites:
+            status, info = self._fetch(f"{site}/api/worlds/{wid}")
+            statuses.append(status)
+            if status == 200 and (info or {}).get("name"):
+                self._names[wid] = " ".join(str(info["name"]).split())
+                return
+        if all(_state(s) != "unknown" for s in statuses):
+            self._names[wid] = ""
 
 
 def _state(status: int) -> str:

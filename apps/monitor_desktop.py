@@ -34,7 +34,7 @@ import urllib.request
 from ctypes import wintypes
 from tkinter import messagebox, ttk
 
-from apps.monitor_audio import LibraryTab, StudioTab, style_trees
+from apps.monitor_audio import LibraryTab, StudioTab, WorldNames, style_trees
 from apps.monitor_live import LiveView
 from apps.monitor_ui import (COLORS, Segmented, Sidebar, StatTile, TimeChart, apply_style, dress_window, median,
                              overall)
@@ -449,7 +449,7 @@ class Monitor(tk.Tk):
         live = self.pages["Live"] = ttk.Frame(body)
         self.live_canvas = tk.Canvas(live, bg=COLORS["bg"], highlightthickness=0)
         self.live_canvas.pack(fill="both", expand=True)
-        self.live = LiveView(self.live_canvas, COLORS, self.args.public_url.split("//")[-1])
+        self.live = LiveView(self.live_canvas, COLORS, self.args.public_url.split("//")[-1], WorldNames().get)
         self.studio = self.pages["Studio"] = StudioTab(body, COLORS, self.args.local_url, self._key)
         self.library = self.pages["Falevon"] = LibraryTab(body, COLORS)
         self._build_performance(body)

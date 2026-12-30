@@ -180,6 +180,23 @@ def test_activity_records_the_callers_own_source(client, eng, monkeypatch):
     assert recent[1]["source"] == ("story-services/drain" + "x" * 60)[:40]   # unprintable dropped, capped
 
 
+def test_activity_records_what_the_speech_is_for(client, eng, monkeypatch):
+    from urllib.parse import urlencode
+    monkeypatch.setattr(api, "LOOPBACK", ("testclient",))
+    said = {"world": "w-1", "chapter": "c-1", "title": "Chương mười hai. Trăng lên", "part": 12, "of": 80}
+
+    def purpose(value):
+        assert client.post("/v1/audio/speech", json={"input": "Xin chào."},
+                           headers={"X-VieNeu-For": value}).status_code == 200
+        return client.get("/debug/activity").json()["recent"][0]["purpose"]
+
+    assert purpose(urlencode(said)) == said
+    # never an error, whatever is sent: unknown fields, bad numbers, control characters, too much
+    assert purpose("evil=1&part=x&of=-3&title=a%0Ab" + "c" * 300) == {"title": ("ab" + "c" * 300)[:120]}
+    assert purpose("&".join(f"k{i}=1" for i in range(50))) == {}
+    assert purpose("%%%") == {}
+
+
 def test_activity_is_not_served_through_a_tunnel(client, monkeypatch):
     monkeypatch.setattr(api, "LOOPBACK", ("testclient",))
     # cloudflared connects from loopback too; its headers give it away.

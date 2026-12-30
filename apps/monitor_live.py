@@ -9,8 +9,8 @@ server is doing, drawn on one Tk canvas from ``GET /debug/activity``.
 Every request gets its own colour. Its real text flows in as letters, turns into
 phoneme symbols, then codec tokens, and comes back out as audio drops sized by
 the loudness the server actually produced. Below the pipeline each live request
-has a lane (voice, the normalized text chunk it is speaking, a live waveform,
-speed) and finished ones slide into the "Recent" list with their outline.
+has a lane (what it is for: story, chapter, sentence, and who waits for it; the
+voice, the normalized text chunk it is speaking, a live waveform, speed) and finished ones slide into the "Recent" list with their outline.
 """
 from __future__ import annotations
 
@@ -109,6 +109,29 @@ def caller(rec: dict) -> str:
     return rec.get("source") or short_agent(rec.get("agent", ""))
 
 
+# The last part of X-VieNeu-Source: why the caller wants this speech.
+REASONS = {"listen": "a listener is waiting", "generate": "a listener just pressed play",
+           "drain": "made ahead, nobody waiting", "studio": "Studio on this computer"}
+
+
+def purpose(rec: dict, world_name=lambda wid: None) -> tuple[str, str, str]:
+    """``(what, part, why)`` a request is for: "Story › Chapter" and "sentence 12/80" from
+    ``X-VieNeu-For``, and the reason in its ``X-VieNeu-Source``; each "" when the caller did not say."""
+    p = rec.get("purpose") or {}
+    chapter = p.get("chapter", "")
+    radio = chapter.startswith("broadcast:")           # broadcast:b_2026-11-03_sang
+    if radio:
+        where = "Radio session " + chapter[len("broadcast:"):].removeprefix("b_").replace("_", " ")
+    elif p.get("world"):
+        where = world_name(p["world"]) or f"world {p['world'][:8]}"
+    else:
+        where = ""
+    title = p.get("title") or (f"chapter {chapter[:8]}" if chapter and not radio else "")
+    what = " › ".join(x for x in (where, title) if x)
+    part = f"sentence {p['part']}" + (f"/{p['of']}" if p.get("of") else "") if p.get("part") else ""
+    return what, part, REASONS.get((rec.get("source") or "").rsplit("/", 1)[-1], "")
+
+
 def initials(voice: str) -> str:
     words = [w for w in voice.replace("-", " ").split() if w]
     return ("".join(w[0] for w in words[:2]) or "♪").upper()
@@ -142,8 +165,11 @@ class LiveView:
               ("Codec", "MOSS decoder · CPU", "∿"),
               ("PCM 48k", "", "▶")]
 
-    def __init__(self, canvas, colors, public_host: str):
+    LANE_H = 102
+
+    def __init__(self, canvas, colors, public_host: str, world_name=lambda wid: None):
         self.c, self.C, self.host = canvas, colors, public_host
+        self.world_name = world_name     # id -> title, None while unknown; must not block
         self.f_title = tkfont.Font(family="Segoe UI Semibold", size=10)
         self.f_small = tkfont.Font(family="Segoe UI", size=8)
         self.f_text = tkfont.Font(family="Segoe UI", size=10)
@@ -271,7 +297,7 @@ class LiveView:
         routes["ping"] = Path([(cloud[0] + 30, cy - 4), (gate[0] - 30, cy - 4), (gate[0] - 30, cy + 4),
                                (cloud[0] + 30, cy + 4)])
         recent = (self.snap or {}).get("recent", [])
-        need = 92 * min(3, len(self.streams)) + 12 if self.streams else 150      # lanes, or the idle message
+        need = (self.LANE_H + 6) * min(3, len(self.streams)) + 12 if self.streams else 150      # lanes, or the idle message
         recent_rows = min(len(recent), max(3, int((H - 246 - need - 54) / ROW_H))) if recent else 0
         recent_h = 48 + recent_rows * ROW_H if recent else 0
         return {"W": W, "H": H, "cy": cy, "client_pos": client_pos, "cloud": cloud, "gate": gate, "stages": stages,
@@ -489,7 +515,7 @@ class LiveView:
         c.create_line(110, y0, W - 16, y0, fill="#232a34")
         streams = sorted(self.streams.items(), key=lambda kv: kv[1]["rec"].get("t_start", 0))
         y = y0 + 12
-        lane_h = 84
+        lane_h = self.LANE_H
         if self.error and not self.snap:
             c.create_text(W / 2, (y0 + y_end) / 2, text=self.error, fill=C["warn"], font=self.f_text,
                           width=W - 120, justify="center")
@@ -560,6 +586,12 @@ class LiveView:
         c.create_text(tx + cw + 10, y + 17, anchor="w", text=head, fill=mix(C["bg"], C["fg"], fade),
                       font=self.f_small)
 
+        # what it is for
+        what, part, why = purpose(rec, self.world_name)
+        c.create_text(tx, y + 37, anchor="w",
+                      text=fit(self.f_title, what or "Story not sent by the caller", int(W * 0.54) - 12 - tx),
+                      fill=mix(C["bg"], C["fg"] if what else C["muted"], fade), font=self.f_title)
+
         # chunk progress blocks + the chunk being spoken, with a reading cursor
         segs = rec.get("segments") or []
         si = rec.get("segment", -1)
@@ -572,15 +604,16 @@ class LiveView:
                 fill = mix(C["bg"], col, (0.6 + 0.4 * math.sin(self.t * 6)) * fade)
             else:
                 fill = "#2a323e"
-            c.create_rectangle(bx, y + 33, bx + 14, y + 38, fill=fill, outline="")
+            c.create_rectangle(bx, y + 54, bx + 14, y + 59, fill=fill, outline="")
             bx += 17
-        if segs:
-            c.create_text(bx + 4, y + 35, anchor="w", text=f"chunk {si + 1}/{len(segs)}", fill=C["muted"],
-                          font=self.f_small)
+        about = "   ·   ".join(x for x in (f"chunk {si + 1}/{len(segs)}" if segs else "", part, why) if x)
+        bx += 4 if segs else 0
+        c.create_text(bx, y + 56, anchor="w", text=fit(self.f_small, about, int(W * 0.54) - 12 - bx),
+                      fill=C["muted"], font=self.f_small)
         cur = segs[si] if 0 <= si < len(segs) else rec.get("text", "")
         spoken_n = int((rec.get("audio_s", 0) - s["seg_audio0"]) * CHARS_PER_AUDIO_S) if st == "streaming" else 0
         spoken_n = max(0, min(len(cur), spoken_n))
-        self._draw_reading(cur, spoken_n, tx, y + 58, text_w, col, fade)
+        self._draw_reading(cur, spoken_n, tx, y + 79, text_w, col, fade)
 
         # waveform of what the server has produced, scrolling
         wx0, wx1 = int(W * 0.54), W - 190
@@ -614,7 +647,7 @@ class LiveView:
                 ("audio", f"{audio:.1f} s"),
                 ("speed", f"{speed:.2f}× real time" if speed else "…")]
         for i, (k, v) in enumerate(rows):
-            yy = y + 14 + i * 17
+            yy = y + 18 + i * 22
             c.create_text(W - 176, yy, anchor="w", text=k, fill=C["muted"], font=self.f_small)
             colv = (C["ok"] if speed >= 1 else C["warn"]) if k == "speed" and speed else C["fg"]
             c.create_text(W - 26, yy, anchor="e", text=v, fill=mix(C["bg"], colv, fade), font=self.f_small)
@@ -648,7 +681,8 @@ class LiveView:
         C, W = self.C, lay["W"]
         recent = (self.snap or {}).get("recent", [])[:lay["recent_rows"]]
         sliding = any(self.t - self.recent_seen.get(r["id"], -10.0) < 0.6 for r in recent)
-        key = (W, lay["recent_y"], tuple(r["id"] for r in recent))
+        whats = [purpose(r, self.world_name) for r in recent]
+        key = (W, lay["recent_y"], tuple(r["id"] for r in recent), tuple(whats))     # a name can arrive later
         if key == self._recent_key and not sliding:
             return
         self._recent_key = key
@@ -660,15 +694,21 @@ class LiveView:
         c.create_text(16, y + 10, anchor="w", text="RECENT", fill=C["muted"], font=self.f_small)
         c.create_line(70, y + 10, W - 16, y + 10, fill="#232a34")
         # columns: x of the left edge, or of the right edge for numbers
-        right = {"audio": W - 432, "first audio": W - 352, "speed": W - 292}
-        x_who, x_text = W - 276, 232
+        x_who, x_for = W - 276, 232
+        split = W - 720 >= 380                         # narrow window: what it was for, without text and caller
+        edge = x_who if split else W - 126
+        right = {"audio": edge - 156, "first audio": edge - 76, "speed": edge - 16}
+        room = right["audio"] - 56 - x_for             # shared by what it was for and its text
+        for_w = int(room * 0.52) if split else room
+        x_text = x_for + for_w + 14
         y += 28
-        for name, cx, anchor in [("time", 32, "w"), ("voice", 96, "w"), ("text", x_text, "w"), ("caller", x_who, "w")] + \
+        for name, cx, anchor in [("time", 32, "w"), ("voice", 96, "w"), ("for", x_for, "w")] + \
+                ([("text", x_text, "w"), ("caller", x_who, "w")] if split else []) + \
                 [(k, v, "e") for k, v in right.items()]:
             c.create_text(cx, y, anchor=anchor, text=name, fill=C["muted"], font=self.f_small)
         y += 22
         now = time.time()
-        for rec in recent:
+        for rec, (what, part, why) in zip(recent, whats):
             k = min(1.0, (self.t - self.recent_seen.get(rec["id"], -10.0)) / 0.5)
             ease = 1 - (1 - k) ** 3
             dx = (1 - ease) * 120                      # new rows slide in
@@ -682,13 +722,24 @@ class LiveView:
             text = " ".join(rec.get("text", "").split())
             if failed:                                 # say what happened, it is the news in this row
                 text = f"{rec.get('error') or rec.get('state')} · {text}"
+            what, what_fg = (what, C["fg"]) if what else (part or why or "not sent by the caller", C["muted"])
+            if not split and failed:
+                what, what_fg = f"{rec.get('error') or rec.get('state')} · {what}", col
+            elif not split and what_fg == C["muted"]:  # nothing better to show than what it says
+                what, what_fg = text, C["fg"]
+            elif what_fg == C["fg"] and part:          # a long title gives way to the sentence number
+                part = "  ·  " + part.split()[-1]
+                what = fit(self.f_small, what, for_w - self.f_small.measure(part)) + part
             cells = [(32, "w", time.strftime("%H:%M:%S", time.localtime(t_end)), C["muted"]),
                      (96, "w", fit(self.f_small, rec.get("voice") or "default", 126), C["fg"]),
-                     (x_text, "w", fit(self.f_small, text, right["audio"] - 56 - x_text), col if failed else C["fg"]),
+                     (x_for, "w", fit(self.f_small, what, for_w), what_fg),
+                     (x_text, "w", fit(self.f_small, text, room - for_w - 14) if split else "",
+                      col if failed else C["muted"]),
                      (right["audio"], "e", f"{audio:.1f} s" if audio else "—", C["muted"]),
                      (right["first audio"], "e", f"{rec['ttfa']} ms" if rec.get("ttfa") is not None else "—", C["muted"]),
                      (right["speed"], "e", f"{audio / gen:.1f}×" if audio and gen > 0.05 else "—", C["muted"]),
-                     (x_who, "w", fit(self.f_small, f"{caller(rec)}  {rec.get('client', '')}", 150), C["muted"])]
+                     (x_who, "w", fit(self.f_small, f"{caller(rec)}  {rec.get('client', '')}", 150) if split else "",
+                      C["muted"])]
             for cx, anchor, txt, fg in cells:
                 c.create_text(cx + dx, y, anchor=anchor, text=txt, fill=mix(C["bg"], fg, ease), font=self.f_small)
             env = rec.get("env") or []

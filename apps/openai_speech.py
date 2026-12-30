@@ -51,6 +51,10 @@ Request body (OpenAI fields + a few extras, all optional but ``input``):
 A request with ``X-VieNeu-No-Wait: 1`` is not queued: with no free stream slot it
 gets 429 at once (story-services asks for the next sentence ahead this way).
 
+``X-VieNeu-Source: story-services/drain`` names who asks and why, and ``X-VieNeu-For:
+world=<id>&chapter=<id>&title=<text>&part=12&of=80`` (URL-encoded, every field optional)
+what the speech is for. Both are only shown in the desktop monitor.
+
 POST /v1/voices refuses (409) the name of a built-in voice or alias, so a client
 cannot swap out a voice other clients rely on (e.g. the default one).
 
@@ -127,6 +131,7 @@ import re
 import struct
 import threading
 import time
+import urllib.parse
 import uuid
 import wave
 import weakref
@@ -382,6 +387,25 @@ def _source(value: Optional[str]) -> str:
     return "".join(ch for ch in (value or "") if ch.isprintable())[:40].strip()
 
 
+def _purpose(value: Optional[str]) -> dict:
+    """What the speech is for (``X-VieNeu-For``, URL-encoded so Vietnamese fits a header):
+    ``world`` and ``chapter`` ids, a ``title``, and sentence ``part`` ``of`` how many.
+    From the client, for the monitor only: known fields, short, never an error."""
+    try:
+        given = dict(urllib.parse.parse_qsl((value or "")[:1500], max_num_fields=16))
+    except ValueError:
+        return {}
+    out: dict = {}
+    for key in ("world", "chapter", "title"):
+        text = "".join(ch for ch in given.get(key, "") if ch.isprintable())[:120].strip()
+        if text:
+            out[key] = text
+    for key in ("part", "of"):
+        if re.fullmatch(r"[0-9]{1,6}", given.get(key, "")):
+            out[key] = int(given[key])
+    return out
+
+
 class Activity:
     """What the server is doing right now, for ``GET /debug/activity`` (the desktop
     monitor draws it): every request from queued to done, which normalized text
@@ -405,6 +429,7 @@ class Activity:
                "client": h.get("cf-connecting-ip") or (request.client.host if request is not None and request.client else "?"),
                "via": "cloudflare" if "cf-ray" in h else "direct", "country": h.get("cf-ipcountry") or "",
                "agent": (h.get("user-agent") or "")[:80], "source": _source(h.get("x-vieneu-source")),
+               "purpose": _purpose(h.get("x-vieneu-for")),
                "t_start": time.time(), "t_slot": None,
                "ttfa": None, "audio_s": 0.0, "segments": [], "segment": -1,
                "env": collections.deque(maxlen=self.ENV_TAIL), "env_n": 0, "_carry": np.zeros(0, np.float32),

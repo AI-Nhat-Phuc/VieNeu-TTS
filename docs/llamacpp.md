@@ -140,11 +140,18 @@ speed, CPU / RAM and GPU / VRAM with a sparkline. `Ctrl+1`…`Ctrl+5` switch pag
 request gets a colour, its real text flows from the client through Cloudflare
 and the API gate into the pipeline (text → phonemes → backbone → acoustic head →
 codec → PCM) and comes back as audio drops sized by the loudness produced. Each
-live request has a lane with its voice, the normalized text chunk being spoken
+live request has a lane that says what it is for (story, chapter, sentence, and whether
+a listener is waiting or it is made ahead), with its voice, the normalized text chunk being spoken
 (with a reading cursor), a live waveform, time to first audio and speed; finished
 ones go to a Recent list. The data comes from `GET /debug/activity`, which needs
 the API key (read from `.env`) and answers only on loopback without proxy
 headers, so it is never reachable through the tunnel.
+
+What a request is for comes from the caller, in two optional headers:
+`X-VieNeu-Source: story-services/listen` (who and why) and `X-VieNeu-For:
+world=<id>&chapter=<id>&title=<text>&part=12&of=80`, URL-encoded. The monitor turns
+the world id into its title through Falevon's public API; without the header it shows
+"Story not sent by the caller".
 
 Two audio tabs (`apps/monitor_audio.py`):
 
