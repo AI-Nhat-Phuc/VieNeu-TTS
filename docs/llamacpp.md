@@ -179,8 +179,13 @@ story-services uses: `AUDIO_S3_ENDPOINT`, `AUDIO_S3_BUCKET`,
 `AUDIO_S3_REGION` (`auto`). Playback uses Windows waveOut, so nothing extra is
 installed.
 
-Two more pages:
+Three more pages:
 
+- **ElevenLabs** (when [its voices](elevenlabs.vi.md) are on): this month's characters
+  against the limit, the voices, the lines kept on disk and the latest requests with
+  ElevenLabs lines, from `GET /debug/elevenlabs` (this machine only). The count is the
+  server's own, so use outside it is missing. Live shows the same lines as a branch
+  over the model, lit while ElevenLabs is reading.
 - **Performance**: streams in use, CPU and GPU load, and each request's time to
   first audio and speed (from the server log, at the time each request ran), over
   5 minutes, 30 minutes or 3 hours; hover a chart to read the values. The load

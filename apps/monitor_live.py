@@ -21,7 +21,8 @@ import tkinter.font as tkfont
 
 PALETTE = ["#58a6ff", "#f778ba", "#3fb950", "#f0883e", "#bc8cff", "#39c5cf", "#e3b341", "#ff7b72"]
 PHONEMES = "aəɛeiɨoɔuŋɲʔʂʐχɣθðʃ"
-STATE_STYLE = {"queued": ("QUEUED", "#d29922"), "prefill": ("THINKING", "#bc8cff"),
+ELEVEN = "#bc8cff"                   # everything ElevenLabs
+STATE_STYLE = {"queued": ("QUEUED", "#d29922"), "elevenlabs": ("ELEVENLABS", ELEVEN), "prefill": ("THINKING", "#bc8cff"),
                "streaming": ("SPEAKING", "#3fb950"), "merged": ("MERGED", "#39c5cf")}
 END_STYLE = {"done": "#3fb950", "cancelled": "#d29922", "error": "#f85149", "rejected": "#f85149"}
 ROW_H = 26                          # a line of the Recent table
@@ -132,6 +133,28 @@ def purpose(rec: dict, world_name=lambda wid: None) -> tuple[str, str, str]:
     return what, part, REASONS.get((rec.get("source") or "").rsplit("/", 1)[-1], "")
 
 
+def eleven_note(rec: dict) -> str:
+    """ElevenLabs' share of a request: "ElevenLabs 5 lines, 120 characters"; "" without one."""
+    e = rec.get("eleven")
+    if not e:
+        return ""
+    cost = (f"{e['chars']:,} characters" if e["chars"] else
+            {"elevenlabs": "asking", "error": "nothing sent"}.get(rec.get("state"), "already on disk"))
+    return f"ElevenLabs {e['lines']} line{'' if e['lines'] == 1 else 's'}, {cost}"
+
+
+def eleven_budget(d: dict | None) -> tuple[str, str]:
+    """(level, text) for ElevenLabs from ``/debug/elevenlabs`` (None: not known)."""
+    if d is None:
+        return "muted", "no data from the server"
+    if not d.get("on"):
+        return "muted", "off"
+    if d.get("error"):
+        return "bad", "stopped: cannot read its usage file"
+    used, limit = d["characters"], d["limit"]
+    return ("bad" if used >= limit else "warn" if used >= 0.8 * limit else "ok"), f"{used:,} of {limit:,} characters"
+
+
 def initials(voice: str) -> str:
     words = [w for w in voice.replace("-", " ").split() if w]
     return ("".join(w[0] for w in words[:2]) or "♪").upper()
@@ -188,6 +211,7 @@ class LiveView:
         self.used_colors: dict = {}
         self.ping_t = 0.0
         self._recent_key = None
+        self.eleven = None               # what /debug/elevenlabs said last
 
     # data in (UI thread) ---------------------------------------------------
     def set_system(self, cpu: float, gpu: float | None, gpu_name: str | None):
@@ -263,6 +287,7 @@ class LiveView:
         self._draw_routes(lay)
         self._draw_particles(lay)          # under the boxes: they go in as one thing, come out as the next
         self._draw_pipeline(lay)
+        self._draw_eleven(lay)
         self._draw_lanes(lay)
         self._draw_recent(lay)
         self.flash = [max(0.0, f - dt * 1.6) for f in self.flash]
@@ -315,14 +340,15 @@ class LiveView:
             st = rec.get("state")
             s["tacc"] += dt
             # text flowing in: the real characters of the chunk being spoken
-            if ("in", ip) in routes and s["tacc"] > (0.55 if st == "queued" else 0.24):
+            held = st in ("queued", "elevenlabs")          # not in the model yet
+            if ("in", ip) in routes and s["tacc"] > (0.55 if held else 0.24):
                 s["tacc"] = 0.0
                 segs = rec.get("segments") or []
                 txt = segs[s["seg"]] if 0 <= s["seg"] < len(segs) else rec.get("text", "")
                 txt = txt.replace(" ", "") or "…"
                 ch = txt[s["tchar"] % len(txt)]
                 s["tchar"] += 1
-                self._spawn("text", rid, s["color"], ("queue" if st == "queued" else "in", ip), glyph=ch)
+                self._spawn("text", rid, s["color"], ("queue" if held else "in", ip), glyph=ch)
             # audio flowing out, at the rate it is produced, sized by its loudness
             target = len(s["env"])
             s["shown"] += max(0.0, target - s["shown"]) * min(1.0, dt * 2.2) + (dt * 4 if s["shown"] < target else 0)
@@ -466,6 +492,30 @@ class LiveView:
             c.create_text(420, 14, anchor="w", fill=C["muted"], font=self.f_small,
                           text="how a request becomes audio  —  letters → phonemes → tokens → sound")
 
+    def _draw_eleven(self, lay):
+        """ElevenLabs lines skip the model: from the gate over the stages to the finished audio."""
+        d = self.eleven
+        if not d or not d.get("on"):
+            return
+        c, C, cy = self.c, self.C, lay["cy"]
+        busy = [s["rec"]["eleven"] for r in lay["live"] if (s := self.streams[r])["rec"].get("state") == "elevenlabs"
+                and s["rec"].get("eleven")]
+        pulse = 0.65 + 0.35 * math.sin(self.t * 7) if busy else 0.0
+        (x0, _), (x1, _) = lay["gate"], lay["stages"][5]
+        y, xm = 46, (lay["stages"][2][0] + lay["stages"][3][0]) / 2
+        line = mix("#2a323e", ELEVEN, pulse)
+        c.create_line(x0, cy - 30, x0, y + 8, x0 + 8, y, x1 - 8, y, x1, y + 8, x1, cy - 33, fill=line, width=2,
+                      dash=() if busy else (3, 5))
+        level, text = eleven_budget(d)
+        if busy:
+            text = f"reading {sum(e['done'] for e in busy)} of {sum(max(e['sent'], e['done'], 1) for e in busy)} lines"
+        w = self.f_title.measure("ElevenLabs") + self.f_small.measure(text) + 38
+        rrect(c, xm - w / 2, y - 14, xm + w / 2, y + 14, 12, fill="#171b22", width=2,
+              outline=mix("#2a323e", ELEVEN, 0.35 + 0.65 * pulse))
+        c.create_text(xm - w / 2 + 13, y, anchor="w", text="ElevenLabs", fill=C["fg"], font=self.f_title)
+        c.create_text(xm + w / 2 - 13, y, anchor="e", text=text, font=self.f_small,
+                      fill=C[level] if level in ("warn", "bad") and not busy else C["muted"])
+
     def _draw_routes(self, lay):
         c = self.c
         for key, path in lay["routes"].items():
@@ -561,7 +611,7 @@ class LiveView:
         # avatar: spins while thinking, breathes with the voice while speaking
         ax, ay = x0 + 40, y + h / 2
         level = (s["env"][int(s["shown"]) - 1] if s["shown"] >= 1 and s["env"] else 0.0)
-        if st == "prefill" or st == "queued":
+        if st in ("prefill", "queued", "elevenlabs"):
             c.create_arc(ax - 25, ay - 25, ax + 25, ay + 25, start=(self.t * 300) % 360, extent=100, style="arc",
                          outline=col, width=3)
         elif st == "streaming":
@@ -606,7 +656,7 @@ class LiveView:
                 fill = "#2a323e"
             c.create_rectangle(bx, y + 54, bx + 14, y + 59, fill=fill, outline="")
             bx += 17
-        about = "   ·   ".join(x for x in (f"chunk {si + 1}/{len(segs)}" if segs else "", part, why) if x)
+        about = "   ·   ".join(x for x in (f"chunk {si + 1}/{len(segs)}" if segs else "", part, eleven_note(rec), why) if x)
         bx += 4 if segs else 0
         c.create_text(bx, y + 56, anchor="w", text=fit(self.f_small, about, int(W * 0.54) - 12 - bx),
                       fill=C["muted"], font=self.f_small)
@@ -633,6 +683,7 @@ class LiveView:
         elif st != "streaming":
             dots = "·" * (1 + int(self.t * 3) % 3)
             c.create_text((wx0 + wx1) / 2, wy, text=("waiting for a free stream" if st == "queued" else
+                                                     "ElevenLabs is reading its lines" if st == "elevenlabs" else
                                                      "preparing the voice, first audio coming") + dots,
                           fill=C["muted"], font=self.f_small)
 
@@ -730,8 +781,10 @@ class LiveView:
             elif what_fg == C["fg"] and part:          # a long title gives way to the sentence number
                 part = "  ·  " + part.split()[-1]
                 what = fit(self.f_small, what, for_w - self.f_small.measure(part)) + part
+            theirs = (rec.get("eleven") or {}).get("voices")
+            voice = "ElevenLabs: " + ", ".join(theirs) if theirs else rec.get("voice") or "default"
             cells = [(32, "w", time.strftime("%H:%M:%S", time.localtime(t_end)), C["muted"]),
-                     (96, "w", fit(self.f_small, rec.get("voice") or "default", 126), C["fg"]),
+                     (96, "w", fit(self.f_small, voice, 126), ELEVEN if theirs else C["fg"]),
                      (x_for, "w", fit(self.f_small, what, for_w), what_fg),
                      (x_text, "w", fit(self.f_small, text, room - for_w - 14) if split else "",
                       col if failed else C["muted"]),

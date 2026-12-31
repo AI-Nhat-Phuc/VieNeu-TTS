@@ -146,6 +146,29 @@ def test_speed_and_volume_apply(client):
     assert peak[1] == pytest.approx(peak[0] / 2, rel=0.15)
 
 
+def test_the_monitor_sees_budget_voices_and_requests(client, monkeypatch, remote):
+    monkeypatch.setattr(api, "LOOPBACK", (*api.LOOPBACK, "testclient"))
+    monkeypatch.setattr(api, "ACTIVITY", api.Activity())
+    seen = []
+    remote.answer = lambda r: (seen.append(api.ACTIVITY.snapshot()["live"][0]), httpx.Response(200, content=_mp3()))[1]
+    _say(client, f"[voice={BA}] Ai? [voice=Mai Anh] Tôi. [voice={BA}] Ai?")
+    assert seen[0]["state"] == "elevenlabs" and seen[0]["eleven"]["lines"] == 2
+    _say(client, "Chào.", PUBLIC)                                      # no ElevenLabs in it: not listed
+    _say(client, "x" * 60, voice=BA)                                   # over the limit
+    d = client.get("/debug/elevenlabs", headers=PUBLIC).json()
+    assert (d["characters"], d["limit"], d["saved_lines"], d["model"]) == (3, 50, 1, "eleven_v4")
+    assert [v["name"] for v in d["voices"]] == [BA, "Ông Tư-emotions"] and "abcdefgh1234" not in str(d)
+    refused, spoken = d["requests"]
+    assert spoken["eleven"] == {"voices": [BA], "lines": 2, "sent": 1, "chars": 3, "done": 1}
+    assert spoken["state"] == "done" and refused["state"] == "error" and "left" in refused["error"]
+    assert client.get("/debug/elevenlabs", headers={**PUBLIC, "cf-ray": "1"}).status_code == 404
+    assert client.get("/debug/elevenlabs").status_code == 401
+    (api.ENGINE.eleven.folder / "usage.json").write_text("{broken")
+    assert "cannot read" in client.get("/debug/elevenlabs", headers=PUBLIC).json()["error"]
+    monkeypatch.setattr(api.ENGINE, "eleven", None)
+    assert client.get("/debug/elevenlabs", headers=PUBLIC).json() == {"on": False}
+
+
 def test_asking_while_they_are_off_is_an_error(client, monkeypatch):
     monkeypatch.setattr(api.ENGINE, "eleven", None)
     assert _say(client, "Chào.").status_code == 503

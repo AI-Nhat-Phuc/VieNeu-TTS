@@ -176,7 +176,7 @@ class Sidebar(tk.Frame):
             bar = tk.Frame(row, bg=c["panel"], width=3)
             bar.pack(side="left", fill="y")
             ic = tk.Label(row, text=icon, bg=c["panel"], fg=c["muted"], font=(ICON_FONT, 12), width=3)
-            ic.pack(side="left", padx=(8, 2), pady=8)
+            ic.pack(side="left", padx=(8, 2), pady=6)
             lab = tk.Label(row, text=name, bg=c["panel"], fg=c["muted"], font=("Segoe UI", 10), anchor="w")
             lab.pack(side="left", fill="x", expand=True)
             badge = tk.Label(row, text="", bg=c["panel"], fg=c["bad"], font=("Segoe UI Semibold", 9))
@@ -193,7 +193,7 @@ class Sidebar(tk.Frame):
         self.services = {}
         for name, link in services:
             row = tk.Frame(self, bg=c["panel"])
-            row.pack(fill="x", padx=(18, 12), pady=3)
+            row.pack(fill="x", padx=(18, 12), pady=1)
             dot = tk.Canvas(row, width=10, height=10, bg=c["panel"], highlightthickness=0)
             dot.create_oval(1, 1, 9, 9, fill=c["muted"], outline="", tags="d")
             dot.pack(side="left", anchor="n", pady=(5, 0))
@@ -211,13 +211,13 @@ class Sidebar(tk.Frame):
             self.services[name] = (dot, sub)
 
         foot = tk.Frame(self, bg=c["panel"])
-        foot.pack(side="bottom", fill="x", padx=14, pady=(0, 14))
+        foot.pack(side="bottom", fill="x", padx=14, pady=(0, 12))
         for text, fn, style in actions:
             ttk.Button(foot, text=text, command=fn, style=style).pack(fill="x", pady=(6, 0))
 
     def _heading(self, text):
         tk.Label(self, text=text, bg=COLORS["panel"], fg=COLORS["muted"], font=("Segoe UI", 8)).pack(
-            anchor="w", padx=18, pady=(18, 4))
+            anchor="w", padx=18, pady=(12, 4))
 
     def _hover(self, name, on):
         if name != self.page:

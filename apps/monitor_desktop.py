@@ -2,9 +2,10 @@
 VieNeu-TTS Monitor — a small desktop app (Tkinter, Windows) for a self-hosted
 ``apps/openai_speech.py`` server: an animated Live view of what the server is
 doing (``apps/monitor_live.py``, from ``/debug/activity``), a Studio to make audio by
-hand and the Falevon narration library (``apps/monitor_audio.py``), service states, stat
+hand and the Falevon narration library (``apps/monitor_audio.py``), the ElevenLabs budget and
+voices (``apps/monitor_eleven.py``), service states, stat
 tiles, performance charts, the server / tunnel / watchdog logs, and buttons to restart
-things (look and widgets: ``apps/monitor_ui.py``). Ctrl+1…5 switch pages, Ctrl+F finds in the logs.
+things (look and widgets: ``apps/monitor_ui.py``). Ctrl+1…6 switch pages, Ctrl+F finds in the logs.
 
     .venv\\Scripts\\pythonw.exe -m apps.monitor_desktop \\
         --logs E:\\vieneu-logs --public-url https://tts.example.com --task VieNeu-TTS
@@ -35,7 +36,8 @@ from ctypes import wintypes
 from tkinter import messagebox, ttk
 
 from apps.monitor_audio import LibraryTab, StudioTab, WorldNames, style_trees
-from apps.monitor_live import LiveView
+from apps.monitor_eleven import ElevenTab
+from apps.monitor_live import LiveView, eleven_budget
 from apps.monitor_ui import (COLORS, Segmented, Sidebar, StatTile, TimeChart, apply_style, dress_window, median,
                              overall)
 
@@ -327,7 +329,7 @@ ACCESS_RE = re.compile(r'"(GET|POST|DELETE|PUT) (\S+) HTTP/[\d.]+" (\d{3})')
 MARK = "── "             # the monitor's own marker lines (always shown)
 DONE_RE = re.compile(r" done: ttfa=(\S+) .*?rtf=(\S+)")
 STAMP_RE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)")
-POLLING = ("/health", "/debug/activity")     # what this monitor and the watchdog ask for all the time
+POLLING = ("/health", "/debug/activity", "/debug/elevenlabs")     # what this monitor and the watchdog ask for all the time
 
 
 def is_polling(line: str) -> bool:
@@ -368,7 +370,8 @@ def log_level(line: str) -> str:
 
 
 # ── UI ────────────────────────────────────────────────────────────────────────
-PAGES = [("Live", "\ue9d9"), ("Studio", "\ue720"), ("Falevon", "\ue8f1"), ("Performance", "\ue9d2"),
+PAGES = [("Live", "\ue9d9"), ("Studio", "\ue720"), ("Falevon", "\ue8f1"),
+         ("ElevenLabs", "\ue753"), ("Performance", "\ue9d2"),
          ("Logs", "\ue8a5")]
 RANGES = {"5 min": 300, "30 min": 1800, "3 hours": HISTORY_S}
 SPARK_S = 300            # what the tiles' sparklines cover
@@ -413,7 +416,7 @@ class Monitor(tk.Tk):
         open_health = lambda: os.startfile(self.args.public_url + "/health")
         self.side = Sidebar(self, PAGES, self.show_page,
                             [("Speech server", None), ("Public URL", open_health), ("Cloudflare tunnel", None),
-                             ("Auto-start task", None)],
+                             ("Auto-start task", None), ("ElevenLabs", lambda: self.show_page("ElevenLabs"))],
                             [("Restart server", self._restart_server, "TButton"),
                              ("Restart tunnel", self._restart_tunnel, "TButton"),
                              ("Start task", self._start_task, "TButton"),
@@ -452,6 +455,7 @@ class Monitor(tk.Tk):
         self.live = LiveView(self.live_canvas, COLORS, self.args.public_url.split("//")[-1], WorldNames().get)
         self.studio = self.pages["Studio"] = StudioTab(body, COLORS, self.args.local_url, self._key)
         self.library = self.pages["Falevon"] = LibraryTab(body, COLORS)
+        self.eleven = self.pages["ElevenLabs"] = ElevenTab(body, COLORS, self.live.world_name)
         self._build_performance(body)
         self._build_logs(body)
 
@@ -501,7 +505,7 @@ class Monitor(tk.Tk):
         self.autoscroll = tk.BooleanVar(value=True)
         ttk.Checkbutton(opts, text="Follow new lines", variable=self.autoscroll).pack(side="left")
         self.hide_polling = tk.BooleanVar(value=True)
-        ttk.Checkbutton(opts, text="Hide status checks (/health, /debug/activity)", variable=self.hide_polling,
+        ttk.Checkbutton(opts, text="Hide status checks (/health, /debug/…)", variable=self.hide_polling,
                         command=self._refilter).pack(side="left", padx=16)
         self.log_box = ttk.Frame(logs)
         self.log_box.pack(fill="both", expand=True)
@@ -538,6 +542,8 @@ class Monitor(tk.Tk):
             self.side.badge("Logs", 0)
         elif name == "Performance":
             self._draw_charts(time.time())
+        elif name == "ElevenLabs":
+            self.eleven.show(self.state.get("eleven"), self.state.get("eleven_err"))
 
     def _set_range(self, name):
         self.window = RANGES[name]
@@ -566,15 +572,18 @@ class Monitor(tk.Tk):
                 st["server_pids"] = server_pids()
             else:
                 st.update({k: self.state.get(k) for k in ("task", "tunnel_proc", "server_pids")})
+            st["eleven"], _, st["eleven_err"] = http_json(self.args.local_url + "/debug/elevenlabs", 3, self._auth())
             self.state = st
             n += 1
             time.sleep(POLL_S)
 
+    def _auth(self):
+        return {"Authorization": f"Bearer {self._key}"} if self._key else None
+
     def _activity_loop(self):
         """What the server is doing, twice a second (local only; carries the request texts)."""
         while True:
-            body, _, err = http_json(self.args.local_url + "/debug/activity", 2,
-                                     {"Authorization": f"Bearer {self._key}"} if self._key else None)
+            body, _, err = http_json(self.args.local_url + "/debug/activity", 2, self._auth())
             if body is not None:
                 self.activity, self.activity_err = body, None
             else:
@@ -633,6 +642,11 @@ class Monitor(tk.Tk):
             task = st.get("task") or "?"
             self.side.service("Auto-start task", "ok" if task == "Running" else ("warn" if task == "Ready" else "bad"),
                               f"{task} · {self.args.task}")
+            eleven = st.get("eleven")
+            self.side.service("ElevenLabs", *eleven_budget(eleven))
+            self.live.eleven = eleven
+            if self.page == "ElevenLabs":
+                self.eleven.show(eleven, st.get("eleven_err"))
 
         cpu = self.sys.cpu()
         load, used, total = self.sys.ram()

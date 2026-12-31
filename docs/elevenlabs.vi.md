@@ -55,7 +55,7 @@ Gói Free của ElevenLabs chỉ dùng phi thương mại. Không dùng audio El
 
 - Câu đã đọc được lưu ở `~/.cache/vieneu/elevenlabs` (đổi bằng `VIENEU_ELEVENLABS_DIR`). Đọc lại đúng câu đó với đúng giọng đó không tốn thêm.
 - Mỗi tháng gửi tối đa `VIENEU_ELEVENLABS_MONTHLY_CHARS` ký tự, tính cả tag. Lời gọi vượt mức bị trả lỗi `402` trước khi gửi bất kỳ câu nào.
-- `GET /v1/elevenlabs/usage` (kèm header) cho biết đã dùng bao nhiêu. Số này do server tự đếm, chỉ gồm những gì gửi qua server.
+- `GET /v1/elevenlabs/usage` (kèm header) cho biết đã dùng bao nhiêu. Số này do server tự đếm, chỉ gồm những gì gửi qua server. App monitor trên máy chạy server có trang ElevenLabs hiện số này, danh sách giọng và các lời gọi gần nhất.
 - Model mặc định là `eleven_v4`; đổi bằng `VIENEU_ELEVENLABS_MODEL`.
 
 Nên gửi từng cảnh thay vì cả chương: server lấy xong mọi câu ElevenLabs rồi mới trả tiếng đầu tiên, nên đoạn quá dài có thể bị đường truyền ngắt vì chờ lâu. Gửi lại thì các câu đã lấy được không tốn tiền lần nữa.

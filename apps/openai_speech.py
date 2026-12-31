@@ -418,6 +418,7 @@ class Activity:
         self._lock = threading.Lock()
         self.live: dict = {}
         self.recent: "collections.deque[dict]" = collections.deque(maxlen=keep)
+        self.eleven: "collections.deque[dict]" = collections.deque(maxlen=keep)   # those with ElevenLabs lines
         self.served, self.audio_s = 0, 0.0
         self.started = time.time()
 
@@ -434,7 +435,8 @@ class Activity:
                "ttfa": None, "audio_s": 0.0, "segments": [], "segment": -1,
                "env": collections.deque(maxlen=self.ENV_TAIL), "env_n": 0, "_carry": np.zeros(0, np.float32),
                "_busy": None,            # monotonic time it began waiting for its next audio
-               "t_end": None, "error": None}
+               "t_end": None, "error": None,
+               "eleven": None}           # ElevenLabs' part: voices, lines, sent, chars, done
         with self._lock:
             self.live[rid] = rec
         return rec
@@ -485,9 +487,20 @@ class Activity:
             rec["text"] = rec["text"][:300]
             rec["segments"] = []
             self.recent.appendleft(rec)
+            if rec["eleven"]:
+                self.eleven.appendleft(rec)
             if state == "done":
                 self.served += 1
                 self.audio_s += rec["audio_s"]
+
+    def eleven_report(self, rec: dict, **kw) -> None:
+        with self._lock:                 # a new dict: snapshot() hands out the old one
+            rec["eleven"] = {**(rec["eleven"] or {}), **kw}
+
+    def eleven_requests(self) -> list:
+        with self._lock:
+            return [{k: r[k] for k in ("id", "t_end", "state", "error", "text", "source", "purpose", "eleven")}
+                    for r in self.eleven]
 
     def snapshot(self) -> dict:
         def pub(r: dict) -> dict:
@@ -776,14 +789,19 @@ def _prosody_parts(req: SpeechRequest):
     return split_prosody(req.input, base) or [Part(req.input, base)]
 
 
-def _eleven_clips(eleven: ElevenLabs, req: SpeechRequest) -> dict:
+def _eleven_clips(eleven: ElevenLabs, req: SpeechRequest, rec: dict) -> dict:
     """{part index: 48 kHz audio} for the parts ElevenLabs speaks. Speed, pitch and
     volume are made here (its v4 model has no such settings); effort is a [shouting] tag."""
     lines = {i: Line(v, spoken_text(p.text, p.prosody.effort)) for i, p in enumerate(_prosody_parts(req))
              if (v := eleven.voice(p.prosody.voice)) is not None}
     if not lines:
         return {}
-    return dict(zip(lines, eleven.speak(list(lines.values()), SAMPLE_RATE)))
+    ACTIVITY.set(rec, state="elevenlabs")
+    ACTIVITY.eleven_report(rec, voices=list(dict.fromkeys(x.voice.name for x in lines.values())),
+                           lines=len(lines), sent=0, chars=0, done=0)
+    clips = eleven.speak(list(lines.values()), SAMPLE_RATE, lambda **kw: ACTIVITY.eleven_report(rec, **kw))
+    ACTIVITY.set(rec, state="queued")
+    return dict(zip(lines, clips))
 
 
 def _shaped_stream(eng: Engine, req: SpeechRequest, rec: Optional[dict],
@@ -916,7 +934,7 @@ def _leader_source(eng: Engine, req: SpeechRequest, rid: str, rec: dict, wait: b
     clips = None
     if eleven is not None:
         try:
-            clips = _eleven_clips(eleven, req)
+            clips = _eleven_clips(eleven, req, rec)
         except ElevenLabsError as e:
             ACTIVITY.finish(rid, "error", str(e)[:200])
             raise HTTPException(e.status, str(e)) from None
@@ -1279,13 +1297,26 @@ def add_voice(name: str = Form(...), file: UploadFile = File(...), denoise: bool
 LOOPBACK = ("127.0.0.1", "::1")
 
 
-@app.get("/debug/activity", dependencies=[Depends(_auth)])
-def debug_activity(request: Request):
-    """Live requests (with their text) for a monitor on this machine. Anything that
-    came through a proxy or tunnel (cloudflared runs on loopback too) is refused."""
+def _this_machine(request: Request) -> None:
+    """For a monitor on this machine only. Anything that came through a proxy or
+    tunnel (cloudflared runs on loopback too) is refused."""
     proxied = any(k in request.headers for k in ("cf-connecting-ip", "cf-ray", "x-forwarded-for"))
     if proxied or not request.client or request.client.host not in LOOPBACK:
         raise HTTPException(404, "Not Found")
+
+
+@app.get("/debug/elevenlabs", dependencies=[Depends(_auth), Depends(_this_machine)])
+def debug_elevenlabs():
+    """The ElevenLabs budget, voices and latest requests, for the monitor."""
+    eng = engine()
+    if eng.eleven is None:
+        return {"on": False}
+    return {"on": True, **eng.eleven.overview(), "requests": ACTIVITY.eleven_requests()}
+
+
+@app.get("/debug/activity", dependencies=[Depends(_auth), Depends(_this_machine)])
+def debug_activity():
+    """Live requests (with their text) for the monitor."""
     eng = engine()
     body = ACTIVITY.snapshot()
     body["engine"] = {

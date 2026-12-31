@@ -25,7 +25,7 @@ import unicodedata
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Callable, Dict, List, Optional, Sequence
 
 import numpy as np
 
@@ -188,15 +188,31 @@ class ElevenLabs:
         with self._lock:
             return {"month": month, "characters": self._ledger().get(month, 0), "limit": self.monthly_chars}
 
+    def overview(self) -> dict:
+        """What the monitor shows: the budget, the voices (no ids) and what is kept on disk."""
+        out: dict = {"model": self.model, "month": time.strftime("%Y-%m"), "limit": self.monthly_chars,
+                     "voices": [{"name": v.name, "gender": v.gender, "description": v.description}
+                                for v in self.voices.values()], "months": {}, "error": None}
+        try:
+            with self._lock:
+                out["months"] = self._ledger()
+        except ElevenLabsError as e:
+            out["error"] = str(e)
+        out["characters"] = out["months"].get(out["month"], 0)
+        sizes = [f.stat().st_size for f in os.scandir(self.folder) if f.name.endswith(".mp3")]
+        return {**out, "saved_lines": len(sizes), "saved_bytes": sum(sizes)}
+
     # ── speech ───────────────────────────────────────────────────────────────
 
     def _file(self, line: Line) -> Path:
         what = json.dumps([line.voice.voice_id, self.model, line.voice.stability, OUTPUT_FORMAT, line.text])
         return self.folder / (hashlib.sha256(what.encode()).hexdigest()[:40] + ".mp3")
 
-    def speak(self, lines: Sequence[Line], out_rate: int) -> List[np.ndarray]:
+    def speak(self, lines: Sequence[Line], out_rate: int,
+              report: Callable[..., None] = lambda **kw: None) -> List[np.ndarray]:
         """The audio of every line. Either the whole request fits in what is left of
-        the month, or nothing is sent."""
+        the month, or nothing is sent. ``report`` hears ``sent`` (lines) and ``chars``
+        once they are on their way, then ``done`` as each one arrives."""
         for line in lines:
             if len(line.text) > MAX_LINE_CHARS:
                 raise ElevenLabsError(400, f"an ElevenLabs line is over {MAX_LINE_CHARS} characters; split it")
@@ -221,7 +237,12 @@ class ElevenLabs:
             for name, line in new.items():
                 self._running[name] = self._pool.submit(self._fetch, line, self.folder / name, month)
                 waits.append(self._running[name])
-        errors = [e for e in (w.exception() for w in waits) if e is not None]
+        report(sent=len(new), chars=cost)
+        errors = []
+        for done, w in enumerate(waits, 1):
+            if (e := w.exception()) is not None:
+                errors.append(e)
+            report(done=done)
         if errors:                               # lines that did arrive are kept for the next try
             raise errors[0]
         import soundfile as sf

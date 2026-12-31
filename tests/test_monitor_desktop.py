@@ -117,6 +117,11 @@ def test_live_view_follows_a_request_to_recent():
         c.winfo_width, c.winfo_height = lambda: 1300, lambda: 800      # the hidden window is never laid out
         v = LiveView(c, COLORS, "tts.example.com")
         eng = {"max_streams": 6, "backbone": "llama.cpp", "backbone_gpu": True, "acoustic": "int8"}
+        v.eleven = {"on": True, "error": None, "characters": 39, "limit": 40000}
+        lines = {"voices": ["Bà Thơm"], "lines": 2, "sent": 1, "chars": 9, "done": 0}
+        v.update({"live": [dict(_rec("spk-1", "elevenlabs", 0, -1), eleven=lines)], "recent": [], "engine": eng})
+        v.frame(0.05)
+        assert any("reading 0 of 1 lines" == c.itemcget(i, "text") for i in c.find_all() if c.type(i) == "text")
         v.update({"live": [_rec("spk-1", "streaming", 30)], "recent": [], "engine": eng})
         v.update({"live": [_rec("spk-1", "streaming", 250, segment=1)], "recent": [], "engine": eng})
         s = v.streams["spk-1"]
@@ -146,6 +151,24 @@ def test_purpose_says_what_a_request_is_for():
     rec["purpose"] = {"chapter": "broadcast:b_2026-12-30_sang", "world": "w-1", "part": 1, "of": 9}
     assert purpose(rec, names)[:2] == ("Radio session 2026-12-30 sang", "sentence 1/9")
     assert purpose({"source": "", "agent": "curl/8"}) == ("", "", "")           # an older server, another client
+
+
+def test_elevenlabs_budget_and_requests_in_words():
+    from apps.monitor_eleven import request_row
+    from apps.monitor_live import eleven_budget, eleven_note
+    d = {"on": True, "error": None, "characters": 39, "limit": 40000}
+    assert eleven_budget(d) == ("ok", "39 of 40,000 characters")
+    assert [eleven_budget({**d, "characters": n})[0] for n in (32000, 40000)] == ["warn", "bad"]
+    assert eleven_budget({**d, "error": "x"})[0] == "bad"
+    assert eleven_budget({"on": False}) == ("muted", "off") and eleven_budget(None)[0] == "muted"
+    e = {"voices": ["Bà Thơm"], "lines": 2, "sent": 1, "chars": 1200, "done": 2}
+    r = {"state": "done", "error": None, "t_end": 0.0, "text": "Ai  đấy?", "purpose": {}, "source": "", "eleven": e}
+    assert eleven_note(r) == "ElevenLabs 2 lines, 1,200 characters" and eleven_note({"eleven": None}) == ""
+    free = {**r, "eleven": {**e, "lines": 1, "sent": 0, "chars": 0}}
+    assert eleven_note(free) == "ElevenLabs 1 line, already on disk"
+    assert request_row(r)[1:] == ("Ai đấy?", "Bà Thơm", "2", "1,200", "done")
+    assert request_row(free)[4:] == ("0, saved", "done")
+    assert request_row({**free, "state": "error", "error": "only 3 left"})[4:] == ("0", "only 3 left")
 
 
 def test_world_names_are_asked_once_in_the_background():
